@@ -1010,6 +1010,8 @@
            PRINT STYLES -- LAUDO REDESENHADO (3 por página)
            ═══════════════════════════════════════════════════ */
         @media print {
+            /* o laudo é sempre só a folha (#print-area): telas de leitura/Conferência e o leitor de código nunca saem impressos por cima */
+            #ver-conf, .vc-full, #scanner-ean-overlay { display: none !important; }
             @page { size: A4 portrait; margin: 12mm 10mm 14mm 10mm; @bottom-right { content: "Pág. " counter(page) " / " counter(pages); font: 600 7.5pt Sora, Arial, sans-serif; color: #6b7a8d; } }
             html.dark, html.dark img, html.dark video, html.dark canvas { filter: none !important; }
 
