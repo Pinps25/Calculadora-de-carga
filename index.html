@@ -3447,15 +3447,32 @@ async function _migrarHistorico() {
 async function abrirHistorico(semSync) {
     let L = []; try { await _migrarHistorico(); L = await _hListaComVivo(); } catch { toast('Histórico indisponível neste navegador.', 'error'); return; }
     const A = _lsGet('pesagem_auditoria', []), sync = !!_syncCfg()?.token;
-    let h = `<div style="display:flex;gap:8px;flex-wrap:wrap"><button style="${_BTN}" onclick="histSalvarAgora()">Salvar agora</button>${sync ? `<button style="${_BTN2}" onclick="histAtualizar()">🔄 Atualizar</button>` : ''}<button style="${_BTN2}" onclick="baixarBackupCompleto()">⬇ Backup completo</button><button style="${_BTN2}" onclick="document.getElementById('file-import').click()">⬆ Restaurar</button></div><p style="font-size:11px;color:#6b7a8d;margin:8px 0">Cada conferência tem identidade e chave próprias. Salvar de novo cria uma <b>revisão</b>; nada é sobrescrito. Conferência finalizada fica <b>selada</b> 🔒.</p>`;
+    let h = `<div style="display:flex;gap:8px;flex-wrap:wrap"><button style="${_BTN}" onclick="histSalvarAgora()">Salvar agora</button>${sync ? `<button style="${_BTN2}" onclick="histAtualizar()">🔄 Atualizar</button>` : ''}<button style="${_BTN2}" onclick="baixarBackupCompleto()">⬇ Backup completo</button><button style="${_BTN2}" onclick="document.getElementById('file-import').click()">⬆ Restaurar</button></div>${sync ? `<p id="hist-status" style="font:500 11px 'DM Mono',monospace;color:#6b7a8d;margin:8px 0 0;line-height:1.6">${_histStatusHtml()}</p>` : ''}<p style="font-size:11px;color:#6b7a8d;margin:8px 0">Cada conferência tem identidade e chave próprias. Salvar de novo cria uma <b>revisão</b>; nada é sobrescrito. Conferência finalizada fica <b>selada</b> 🔒.</p>`;
     h += L.length ? L.map(x => { const s2 = _selo(x); return `<div style="padding:10px 0;border-bottom:1px solid #dde3ea"><div style="font-size:12px;min-width:0;line-height:1.55"><b>${_esc(x.titulo)}</b> ${x.vivo ? `<span style="font-size:10px;font-weight:800;color:#1a6b3c">🟢 AO VIVO · ${_haSeg(x.vivoUa)}</span>` : `<span style="font-size:10px">${s2.ico} ${s2.txt}</span>`}<br><span style="color:#6b7a8d">${_esc(x.quando)} · ${x.nProd} produto(s)${typeof x.liq === 'number' ? ' · ' + _kg(x.liq) + ' kg' : ''}<br>rev ${x.n} · 🔑 ${_esc((x.tk || '').slice(-4))}${x.disp ? ' · ' + _esc(x.conferente || 'sem conferente') + ' · ' + _esc(x.disp.nome) : ''}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button style="${_BTN}" onclick="verConferencia('${x.id}')">Ver</button>${x.vivo ? '' : `<button style="${_BTN2}" onclick="histAbrir('${x.id}')">${x.status === 'final' ? 'Reabrir' : 'Continuar'}</button>`}<button style="${_BTN2}" onclick="histImprimirLaudo('${x.id}')">🖨 Laudo</button>${x.vivo ? '' : `<button style="${_BTN2}" onclick="histBaixar('${x.id}')">⬇</button><button style="${_BTN2}" onclick="histExcluir('${x.id}')">🗑</button>`}</div></div>`; }).join('') : '<p style="font-size:13px;color:#6b7a8d">Histórico vazio.</p>';
     if (A.length) h += `<b style="font-size:12px;display:block;margin-top:16px">🔐 Autorizações recentes</b>` + A.slice(0, 10).map(a => `<div style="font:500 11px 'DM Mono',monospace;padding:4px 0;color:#6b7a8d">${_esc(a.quando)} · ${_esc(a.prod)} · pallet ${a.pallet} · ${a.tipo}</div>`).join('');
     _modal('🗂 Histórico de conferências', h);
     const _cb = document.getElementById('modal-v10-body');
     if (_cb) { _cb.dataset.tela = 'hist'; _cb.dataset.sig = L.map(x => `${x.id}:${x.h || ''}:${x.vivoUa || ''}`).join('|'); }
-    if (!semSync && _syncCfg()?.token) sincronizar(false, null, { poll: true });   // abrir o Histórico já busca novidades
+    if (!semSync && _syncCfg()?.token) { sincronizar(false, null, { poll: true }); _vivoAgora(); }   // abrir o Histórico já busca novidades (histórico salvo + ao vivo)
 }
-async function histAtualizar() { await sincronizar(true, '🔄 Histórico atualizado.'); abrirHistorico(); }
+let _histAtualizando = false;
+async function histAtualizar() {
+    if (_histAtualizando) return; _histAtualizando = true;
+    try {
+        if (_syncCfg()?.token) {
+            for (let i = 0; i < 48 && _syncBusy; i++) await new Promise(r => setTimeout(r, 250));   // espera a sincronização que já estava rodando (antes o toque era ignorado)
+            await sincronizar(true, '🔄 Histórico atualizado.');
+            clearTimeout(_vivoTimerL); await _vivoCiclo();   // lê o canal ao vivo agora e espera terminar (igual à Prevenção)
+            if (_vivoSt.erro) toast('⚠ Ao vivo: ' + _vivoSt.erro, 'warning', 5000);
+        }
+    } finally { _histAtualizando = false; }
+    await abrirHistorico(true);
+}
+function _histStatusHtml() {
+    const c = _syncCfg(); if (!c?.token) return '';
+    const st = _syncSt(), q = st.last ? new Date(st.last).toLocaleTimeString('pt-BR') : 'ainda não';
+    return `Atualizado às ${q}${_syncBusy ? ' · 🔄 sincronizando…' : _syncErr ? ' · ⚠ ' + _esc(_syncErr) : ''}${_vivoLinhaStatus().replace(/^<br>/, ' · ')}`;
+}
 async function histSalvarAgora() { const ok = await histSalvar('auto'); toast(ok ? '🗂 ' + (_ultimoSalvar.msg || 'Conferência salva no histórico.') : (ok === false ? 'Nada foi salvo.' : 'Nada para salvar ainda.'), ok ? 'success' : 'info'); abrirHistorico(); }
 async function histAbrir(id) {
     if (_funcao() === 'prevencao') return;
@@ -4724,7 +4741,7 @@ async function sincronizar(manual, msg, opt = {}) {
     if (_syncBusy) { if (manual || !opt.poll) _syncRerun = true; return; }
     if (!manual && c.bloqueado) return;
     if (!manual && Date.now() < _syncPausaAte) return;
-    if (!manual && !_syncPend) { const falta = 6000 - (Date.now() - _syncSt().last); if (falta > 0) { clearTimeout(_syncTimer); _syncTimer = setTimeout(() => sincronizar(false, null, opt), falta + 300); return; } }
+    if (!manual && !opt.agora && !_syncPend) { const falta = 6000 - (Date.now() - _syncSt().last); if (falta > 0) { clearTimeout(_syncTimer); _syncTimer = setTimeout(() => sincronizar(false, null, opt), falta + 300); return; } }
     if (!navigator.onLine) { _syncPend = true; _syncDirty = true; _syncErr = 'Sem internet. Envio pendente.'; if (manual) toast('Sem internet: envio pendente.', 'info'); _syncUI(); return; }
     _syncBusy = true; _syncErr = ''; _syncUI();
     try {
@@ -4746,20 +4763,35 @@ async function sincronizar(manual, msg, opt = {}) {
     } catch (e) {
         _syncDirty = true;
         if (e.rate) { _syncPend = true; _syncErr = 'Limite de requisições do GitHub atingido. Tento de novo em instantes.'; _syncPausaAte = Date.now() + Math.max(_V().pausaMin, (e.retry || 0) * 1000); if (manual) toast('☁ ' + _syncErr, 'warning', 5000); }
-        else if (e.auth) { _syncErr = e.status === 401 ? 'Token recusado ou expirado. Gere outro e reconecte.' : 'Sem permissão. O token precisa de "Contents: Read and write" neste repositório.'; const c2 = _syncCfg(); c2.bloqueado = true; _lsSet(_SC, c2); if (!_syncAvisou) { _syncAvisou = true; toast('☁ ' + _syncErr, 'error', 6000); } }
+        else if (e.auth) { _syncErr = e.status === 401 ? 'Token recusado ou expirado. Gere outro e reconecte.' : 'Sem permissão. O token precisa de "Contents: Read and write" neste repositório.'; const c2 = _syncCfg(); c2.bloqueado = true; _lsSet(_SC, c2); if (!_syncAvisou || manual) { _syncAvisou = true; toast('☁ ' + _syncErr, 'error', 6000); } }
         else { _syncPend = true; _syncErr = String(e.message || e).slice(0, 140); if (manual) toast('☁ ' + _syncErr, 'warning', 5000); }
     } finally { _syncBusy = false; _syncUI(); if (_syncRerun) { _syncRerun = false; _syncAgendar(1500); } }
 }
-function _syncUI() { const el = document.getElementById('sync-status'); if (el) el.innerHTML = _syncStatusHtml(); }
+function _syncUI() { const el = document.getElementById('sync-status'); if (el) el.innerHTML = _syncStatusHtml(); const hs = document.getElementById('hist-status'); if (hs) hs.innerHTML = _histStatusHtml(); }
 function _syncStatusHtml() {
     const c = _syncCfg(), st = _syncSt(); if (!c) return '';
     const quando = st.last ? new Date(st.last).toLocaleString('pt-BR') : 'ainda não';
     return `<div style="font:500 12px 'DM Mono',monospace;line-height:1.7"><b style="font-family:Sora">${_esc(c.owner)}/${_esc(c.repo)}</b> · ${_esc(c.branch)}<br>Último envio: ${quando}<br>${_syncBusy ? '🔄 Sincronizando…' : _syncErr ? '⚠ ' + _esc(_syncErr) : '✅ Em dia'}${_vivoLinhaStatus()}</div>`;
 }
+/* Interruptor (toggle) do "Enviar fotos": o estilo global de <input> esticava a caixinha de marcar; aqui ela fica escondida e o visual é um switch. */
+(function () {
+    const st = document.createElement('style');
+    st.textContent = '.sw-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;margin:12px 0;border:1px solid rgba(128,140,155,.35);border-radius:12px;cursor:pointer;-webkit-tap-highlight-color:transparent}'
+        + '.sw-txt{display:flex;flex-direction:column;gap:2px;font:700 13px Sora,sans-serif;min-width:0}.sw-txt small{font:500 11px Sora,sans-serif;opacity:.65}'
+        + '.sw-row input.sw-in{position:absolute!important;opacity:0!important;width:1px!important;height:1px!important;margin:0!important;padding:0!important;border:0!important;pointer-events:none}'
+        + '.sw-trk{flex:0 0 auto;position:relative;width:46px;height:26px;border-radius:13px;background:#7d8896;transition:background .2s}'
+        + '.sw-trk::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:transform .2s}'
+        + '.sw-in:checked+.sw-trk{background:#1a6b3c}.sw-in:checked+.sw-trk::after{transform:translateX(20px)}'
+        + '.sw-in:focus-visible+.sw-trk{outline:2px solid #2ecc71;outline-offset:2px}';
+    document.head.appendChild(st);
+})();
+function _switchSync(marcado, auto) {
+    return `<label class="sw-row"><span class="sw-txt">Enviar fotos também<small>Usa mais espaço no repositório</small></span><input type="checkbox" class="sw-in" id="sy-fotos" ${marcado ? 'checked' : ''}${auto ? ' onchange="syncFotos(this.checked)"' : ''}><span class="sw-trk"></span></label>`;
+}
 function abrirSync() {
     const c = _syncCfg();
-    if (!c) { _modal('☁ Sincronização com o GitHub', `<p style="font-size:12px;color:#6b7a8d;margin:0 0 10px">Guarda seus dados num repositório <b>privado</b> do GitHub e sincroniza entre aparelhos. O token fica só neste aparelho.</p>${_funcao() === 'prevencao' ? '<p style="font-size:12px;margin:0 0 10px">Este aparelho é da <b>Prevenção</b>: use um token <b>somente leitura</b> (Contents: Read-only).</p>' : ''}<label style="font-size:11px">Repositório (usuario/repositorio)</label><input id="sy-repo" style="${_INP}" placeholder="seu-usuario/pesagem-dados" autocapitalize="off" autocomplete="off"><label style="font-size:11px">Token (fine-grained, Contents: Read and write)</label><input id="sy-token" type="password" style="${_INP}" autocomplete="off"><label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="sy-fotos"> Enviar fotos também (usa mais espaço)</label><button style="${_BTN}" onclick="syncConectar()">Conectar e sincronizar</button><div id="sync-status" style="margin-top:12px"></div>`); return; }
-    _modal('☁ Sincronização com o GitHub', `<div id="sync-status">${_syncStatusHtml()}</div><label style="font-size:12px;display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" id="sy-fotos" ${c.fotos ? 'checked' : ''} onchange="syncFotos(this.checked)"> Enviar fotos também (usa mais espaço)</label><div style="display:flex;gap:8px;flex-wrap:wrap"><button style="${_BTN}" onclick="syncAgora()">Sincronizar agora</button><button style="${_BTN2}" onclick="syncDesconectar()">Desconectar</button></div><p style="font-size:11px;color:#6b7a8d;margin-top:10px">Envia sozinho ao gerar o PDF, ao abrir o app e ao voltar a ter internet.</p>`);
+    if (!c) { _modal('☁ Sincronização com o GitHub', `<p style="font-size:12px;color:#6b7a8d;margin:0 0 10px">Guarda seus dados num repositório <b>privado</b> do GitHub e sincroniza entre aparelhos. O token fica só neste aparelho.</p>${_funcao() === 'prevencao' ? '<p style="font-size:12px;margin:0 0 10px">Este aparelho é da <b>Prevenção</b>: use um token <b>somente leitura</b> (Contents: Read-only).</p>' : ''}<label style="font-size:11px">Repositório (usuario/repositorio)</label><input id="sy-repo" style="${_INP}" placeholder="seu-usuario/pesagem-dados" autocapitalize="off" autocomplete="off"><label style="font-size:11px">Token (fine-grained, Contents: Read and write)</label><input id="sy-token" type="password" style="${_INP}" autocomplete="off">${_switchSync(false)}<button style="${_BTN}" onclick="syncConectar()">Conectar e sincronizar</button><div id="sync-status" style="margin-top:12px"></div>`); return; }
+    _modal('☁ Sincronização com o GitHub', `<div id="sync-status">${_syncStatusHtml()}</div>${_switchSync(!!c.fotos, true)}<div style="display:flex;gap:8px;flex-wrap:wrap"><button style="${_BTN}" onclick="syncAgora()">Sincronizar agora</button><button style="${_BTN2}" onclick="syncDesconectar()">Desconectar</button></div><p style="font-size:11px;color:#6b7a8d;margin-top:10px">Envia sozinho ao gerar o PDF, ao abrir o app e ao voltar a ter internet.</p>`);
 }
 function syncFotos(v) { const c = _syncCfg(); c.fotos = !!v; _lsSet(_SC, c); _syncAgendar(1000); }
 function syncAgora() { const c = _syncCfg(); if (c.bloqueado) { c.bloqueado = false; _lsSet(_SC, c); _syncAvisou = false; } sincronizar(true); }
@@ -4784,7 +4816,10 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('online', () => { _syncAgendar(1500); _vivoAgora(); });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') { if (Date.now() - _syncSt().last > 15000) sincronizar(false, null, { poll: true }); _vivoAgora(); }
-        else { _vivoEnviar(); _histAutoAgora(true); }   // saiu do app / apagou a tela: manda o que falta
+        else {   // saiu do app / apagou a tela: manda o que falta AGORA (timers agendados são congelados em segundo plano)
+            _vivoEnviar();
+            (async () => { try { await _histAutoAgora(true); } catch {} const c = _syncCfg(); if (c?.token && !c.bloqueado && (_syncDirty || _syncPend)) sincronizar(false, null, { agora: true }); })();
+        }
     });
     const _cicloSync = () => { if (document.visibilityState === 'visible') sincronizar(false, null, { poll: true }); setTimeout(_cicloSync, _V().intervaloSync); };
     setTimeout(_cicloSync, _V().intervaloSync);
@@ -4926,6 +4961,7 @@ async function _vivoCiclo() {
             if (_vivoSt.semCanal) prox = Math.max(prox, 5000);   // ramo ainda não existe (nenhum aparelho com escrita sincronizou): consulta mais devagar. Depois que existe, nunca some.
         }
     } catch (e) { _vivoErro(e); prox = Math.max(prox, _vivoPausaAte - Date.now(), 5000); }
+    _syncUI();   // mantém "conferido há…" atualizado nas telas abertas
     if (_ghRestante != null) { if (_ghRestante < 150) prox = Math.max(prox, 120000); else if (_ghRestante < 600) prox = Math.max(prox, 30000); } // cota do token acabando: desacelera
     clearTimeout(_vivoTimerL); _vivoTimerL = setTimeout(_vivoCiclo, prox);
 }
@@ -4951,7 +4987,8 @@ async function _hListaComVivo() {
     const porId = new Map(L.map(x => [x.id, x])), vivos = [];
     _vivoMem.forEach((v, cid) => { const h = porId.get(cid); if (_vivoValida(v, h)) vivos.push(_recVivo(v, h)); });
     const sub = new Set(vivos.map(x => x.id));
-    return [...L.filter(x => !sub.has(x.id)), ...vivos];
+    vivos.sort((a, b) => (b.vivoUa || 0) - (a.vivoUa || 0));   // ao vivo SEMPRE no topo (antes ia para o fim da lista e parecia não existir)
+    return [...vivos, ...L.filter(x => !sub.has(x.id))];
 }
 async function _hGetOuVivo(id) {
     const h = await _hGet(id).catch(() => null), v = _vivoMem.get(id);
