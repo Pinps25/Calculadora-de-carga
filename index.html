@@ -1830,6 +1830,7 @@ function criarProduto() {
     return {
         nome: '', validade: '', totalLiq: '0,000 Kg',
         pesoDesejado: '',                  // ← NOVO
+        ean: '', eanNome: '',              // código de barras lido da embalagem + nome do produto no momento da leitura (viaja com a conferência: ao vivo e histórico)
         fornIdx: 0,                        // de qual fornecedor é este item: 0 = principal, 1.. = "E outros"
         avulsos: { qcx:'', qemb:'', peso:'' },
         pallets: [criarPallet()]
@@ -2755,7 +2756,7 @@ function _montarHtmlLaudo(estadoFonte, nome) {
 
         // Dois códigos de barras do item: produto (EAN lido da embalagem) + peso líquido desta pesagem
         const A = _apel(), kfProd = _canonFA(A, _kk(_fornDoItem(estadoFonte, prod))), kpProd = _canonPA(A, kfProd, _kk(prod.nome));
-        const eanProduto = _codigoProduto(kfProd, kpProd).ean;
+        const eanProduto = _eanDoItem(prod) || _codigoProduto(kfProd, kpProd).ean;
         const codigoPeso = liqTotal > 0 ? _codificarPeso(liqTotal) : '';
         const barcodesHtml = `
                 <div class="lp-barcodes">
@@ -3765,8 +3766,56 @@ async function buscarCsvPublico(forcar) {
 const _codigos = () => _lsGet(_K.cod, {});
 function _salvarCodigoEAN(kf, kp, ean) {
     const C = _codigos(), chave = kf + '|' + kp;
-    if (ean) C[chave] = { ean, atualizadoEm: Date.now() }; else delete C[chave];
+    C[chave] = { ean: ean || '', atualizadoEm: Date.now() };   // apagar vira marca vazia (com data) para a exclusão também sincronizar
     _lsSet(_K.cod, C);
+    try { _syncAgendar(3000); } catch {}
+}
+/* Mescla o cadastro de códigos vindo de outro aparelho: vale o registro mais recente de cada produto. */
+function _mesclarCodigos(X) {
+    if (!X || typeof X !== 'object') return;
+    const C = _codigos(); let mud = false;
+    Object.entries(X).forEach(([k, v]) => { if (!v || typeof v !== 'object') return; const a = C[k]; if (!a || (a.atualizadoEm || 0) < (v.atualizadoEm || 0)) { C[k] = v; mud = true; } });
+    if (mud) _lsSet(_K.cod, C);
+}
+/* Código de barras do item: só vale se foi lido para ESTE nome de produto (se o nome mudou depois, o código antigo some). */
+const _eanDoItem = p => (p && p.ean && p.eanNome === _kk(p.nome || '')) ? p.ean : '';
+
+/* Validação do código lido: dígito verificador GS1 (EAN-13/EAN-8/UPC-A/UPC-E/GTIN-14). Texto/Code128 e códigos de peso não têm dígito. */
+function _eanValido(c) {
+    if (!/^\d+$/.test(c)) return { ok: true, tipo: 'texto' };
+    const dv = d => { let t = 0; for (let i = d.length - 1, w = 3; i >= 0; i--, w = 4 - w) t += (+d[i]) * w; return (10 - t % 10) % 10; };
+    if (![8, 12, 13, 14].includes(c.length)) return { ok: true, tipo: 'numerico' };
+    if (dv(c.slice(0, -1)) === +c.slice(-1)) return { ok: true, tipo: 'ean' };
+    if (c.length === 8 && (c[0] === '0' || c[0] === '1')) {   // UPC-E: expande para UPC-A e confere
+        const m = c.slice(1, 7), d6 = m[5];
+        const b = '012'.includes(d6) ? m.slice(0, 2) + d6 + '0000' + m.slice(2, 5) : d6 === '3' ? m.slice(0, 3) + '00000' + m.slice(3, 5) : d6 === '4' ? m.slice(0, 4) + '00000' + m[4] : m.slice(0, 5) + '0000' + d6;
+        if (dv(c[0] + b) === +c[7]) return { ok: true, tipo: 'upce' };
+    }
+    return { ok: false };
+}
+/* PIN do supervisor numa janelinha própria (em vez do prompt do navegador). */
+function _pedirPIN(titulo, cb) {
+    document.getElementById('pin-overlay-v1')?.remove();
+    const o = document.createElement('div'); o.id = 'pin-overlay-v1';
+    o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:5000;display:flex;align-items:center;justify-content:center;padding:20px';
+    const bt = 'flex:1;border:0;border-radius:10px;padding:12px;font:700 13px Sora,sans-serif;cursor:pointer';
+    o.innerHTML = `<div style="background:#fff;color:#1c2b3a;width:100%;max-width:320px;border-radius:16px;padding:20px;font-family:Sora,sans-serif;text-align:center"><div style="font-size:28px">🔐</div><b style="display:block;margin:6px 0 4px">${_esc(titulo)}</b><p style="font-size:12px;color:#6b7a8d;margin:0 0 12px">Digite o PIN do supervisor.</p><input id="pin-v1-in" type="password" inputmode="numeric" autocomplete="off" maxlength="6" style="width:100%;box-sizing:border-box;text-align:center;font:700 22px 'DM Mono',monospace;letter-spacing:8px;padding:10px;border:2px solid #cbd5e0;border-radius:10px;background:#fff;color:#1c2b3a"><div id="pin-v1-err" style="color:#c0392b;font-size:12px;min-height:16px;margin-top:6px"></div><div style="display:flex;gap:8px;margin-top:8px"><button type="button" id="pin-v1-no" style="${bt};background:#e8edf2;color:#1c2b3a">Cancelar</button><button type="button" id="pin-v1-ok" style="${bt};background:#1a6b3c;color:#fff">Confirmar</button></div></div>`;
+    document.body.appendChild(o);
+    const inp = o.querySelector('#pin-v1-in'), err = o.querySelector('#pin-v1-err');
+    const ok = () => { if (inp.value === String(appConfig.pin)) { o.remove(); cb(); } else { err.textContent = 'PIN incorreto.'; inp.value = ''; try { vibrarForte(); } catch {} inp.focus(); } };
+    o.querySelector('#pin-v1-ok').onclick = ok; o.querySelector('#pin-v1-no').onclick = () => o.remove();
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
+    setTimeout(() => inp.focus(), 80);
+}
+/* Confirmação de leitura: sempre mostra o que vai acontecer e em qual item; se for SUBSTITUIR algo já preenchido e houver PIN, exige o PIN. */
+function _confirmarLeitura(msg, arriscado, cb, aud) {
+    mostrarConfirm(msg, arriscado ? '⚠' : '📷', () => {
+        if (arriscado && appConfig.pin) _pedirPIN('Autorização do supervisor', () => {
+            try { const A = _lsGet('pesagem_auditoria', []); A.unshift({ quando: new Date().toLocaleString('pt-BR'), prod: aud || '—', pallet: '—', tipo: 'troca de código lido (PIN)' }); _lsSet('pesagem_auditoria', A.slice(0, 50)); } catch {}
+            cb();
+        });
+        else cb();
+    }, arriscado ? 'amber' : 'green');
 }
 
 /* Junta as duas fontes pra um produto específico: EAN (local) + kg/fatiado/
@@ -3817,7 +3866,7 @@ function _aplicarEanPendentes() {
         const pr = state.produtos[idx]; if (!pr) { delete _eanPendente[idx]; return; }
         const nome = (pr.nome || '').trim(); if (!nome) return; // ainda sem nome: continua pendente
         const A = _apel(), forn = _fornDoItem(state, pr) || 'Sem fornecedor', kf = _canonFA(A, _kk(forn)), kp = _canonPA(A, kf, _kk(nome));
-        _salvarCodigoEAN(kf, kp, _eanPendente[idx]); delete _eanPendente[idx];
+        _salvarCodigoEAN(kf, kp, _eanPendente[idx]); pr.ean = _eanPendente[idx]; pr.eanNome = _kk(nome); delete _eanPendente[idx];
     });
 }
 let _scannerStream = null, _scannerRodando = false;
@@ -4008,11 +4057,16 @@ async function abrirScannerEAN() {
     if (!(await _iniciarCamera('📷 Ler código de barras'))) return;
     const video = document.getElementById('scanner-ean-video');
     const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+    let ult = '', cont = 0;   // anti-erro de leitura: o mesmo código, válido, duas vezes seguidas
     const loop = async () => {
         if (!_scannerRodando) return;
         try {
-            const codigos = await detector.detect(video);
-            if (codigos.length) { pararScannerEAN(); _resolverEAN(codigos[0].rawValue.trim()); return; }
+            const codigos = await detector.detect(video), st = document.getElementById('scanner-ean-status');
+            if (codigos.length) {
+                const cod = codigos[0].rawValue.trim();
+                if (!_eanValido(cod).ok) { ult = ''; cont = 0; if (st) st.textContent = '⚠ Leitura inválida — aproxime e leia de novo'; }
+                else { if (cod === ult) cont++; else { ult = cod; cont = 1; } if (cont >= 2) { pararScannerEAN(); _resolverEAN(cod); return; } if (st) st.textContent = 'Confirmando leitura…'; }
+            }
         } catch (e) { /* frame inválido, ignora e tenta de novo */ }
         if (_scannerRodando) setTimeout(loop, 350);
     };
@@ -4028,42 +4082,66 @@ function pararScannerEAN() {
 }
 
 async function _resolverEAN(codigo) {
-    if (codigo.includes('.')) { // código de PESO (só o próprio app gera código com ponto)
+    if (!_eanValido(codigo).ok) { try { vibrarForte(); } catch {} toast('⚠ Código inválido (dígito verificador não confere). Leia de novo.', 'error'); return; }
+    lerFormularioParaState();
+    const idx = state.idAtivo, p = state.produtos[idx], nomeAtual = (p.nome || '').trim();
+    const rot = `Item ${idx + 1}` + (nomeAtual ? ` (${nomeAtual})` : ' (sem nome)');
+    const num = x => parseFloat(String(x || '').replace(/\./g, '').replace(',', '.')) || 0;
+    const aindaAtivo = () => { if (state.idAtivo !== idx || !state.produtos[idx]) { toast('O item ativo mudou. Leia o código de novo.', 'warning'); return false; } return true; };
+    const prender = nome => { lerFormularioParaState(); const q = state.produtos[idx]; q.ean = codigo; q.eanNome = _kk(nome != null ? nome : (q.nome || '')); _eanPendente[idx] = codigo; };
+
+    if (codigo.includes('.')) {   // código de PESO (só o próprio app gera código com ponto)
         const v = parseFloat(codigo);
         if (isNaN(v) || v <= 0) { toast('Código de peso inválido.', 'error'); return; }
-        lerFormularioParaState();
-        state.produtos[state.idAtivo].avulsos.peso = v.toFixed(3).replace('.', ',');
-        renderizarTudo();
-        toast(`⚖️ Peso ${v.toFixed(3)} kg aplicado no item atual.`, 'success');
-        return;
-    }
-    const achado = _buscarPorEAN(codigo); // código de PRODUTO (embalagem do fabricante) — 1º tenta o seu registro local
-    if (achado) {
-        salvarHistorico();
-        _atribuirFornecedorAoItem(achado.nomeForn);
-        state.produtos[state.idAtivo].nome = achado.nomeProd;
-        renderizarTudo();
-        _preencherAprendido();
-        toast(`🏷️ ${achado.nomeProd} identificado.`, 'success');
+        const novo = v.toFixed(3).replace('.', ','), atual = num(p.avulsos.peso), troca = atual > 0 && Math.abs(atual - v) > 0.0005;
+        _confirmarLeitura(troca ? `${rot} já tem ${atual.toFixed(3).replace('.', ',')} kg no peso avulso.\nSubstituir por ${novo} kg?` : `Aplicar ${novo} kg no peso avulso de ${rot}?`, troca, () => {
+            if (!aindaAtivo()) return;
+            lerFormularioParaState(); state.produtos[idx].avulsos.peso = novo; renderizarTudo(); persistir();
+            toast(`⚖️ Peso ${novo} kg aplicado.`, 'success');
+        }, rot);
         return;
     }
 
-    // Não achou no seu registro -> plano B: Open Food Facts (gratuita, sem
-    // chave). Viés forte pra produto de prateleira de supermercado, então
-    // pra itens de fornecedor/atacado é bem normal não achar nada — nesse
-    // caso cai direto no fluxo de sempre (digitar manualmente).
+    const achado = _buscarPorEAN(codigo);   // código de PRODUTO já cadastrado
+    if (achado) {
+        const mesmo = nomeAtual && _kk(nomeAtual) === _kk(achado.nomeProd), troca = !!nomeAtual && !mesmo;
+        _confirmarLeitura(troca ? `O código ${codigo} é de "${achado.nomeProd}" (${achado.nomeForn}), mas o ${rot} já está preenchido.\nTrocar o produto deste item?` : `Código ${codigo}\n→ ${achado.nomeProd} (${achado.nomeForn})\nAplicar no ${rot}?`, troca, () => {
+            if (!aindaAtivo()) return;
+            salvarHistorico();
+            _atribuirFornecedorAoItem(achado.nomeForn);
+            state.produtos[idx].nome = achado.nomeProd;
+            state.produtos[idx].ean = codigo; state.produtos[idx].eanNome = _kk(achado.nomeProd);
+            renderizarTudo(); _preencherAprendido(); persistir();
+            toast(`🏷️ ${achado.nomeProd} identificado.`, 'success');
+        }, rot);
+        return;
+    }
+
+    // Código novo. Item já com nome: só associa (pedindo PIN se for trocar um código já registrado).
+    if (nomeAtual) {
+        const A = _apel(), forn = _fornDoItem(state, p) || 'Sem fornecedor', kf = _canonFA(A, _kk(forn)), kp = _canonPA(A, kf, _kk(nomeAtual));
+        const outro = _codigos()[kf + '|' + kp]?.ean || '', troca = !!outro && outro !== codigo;
+        _confirmarLeitura(troca ? `"${nomeAtual}" já tem o código ${outro} registrado.\nSubstituir por ${codigo}?` : `Código novo ${codigo}\nAssociar ao ${rot}?`, troca, () => {
+            if (!aindaAtivo()) return;
+            prender(nomeAtual); _aplicarEanPendentes(); persistir();
+            toast('🏷️ Código associado ao produto.', 'success');
+        }, rot);
+        return;
+    }
+
+    // Sem nome ainda: tenta a Open Food Facts (gratuita, sem chave; para item de fornecedor/atacado é normal não achar).
     toast('Buscando na Open Food Facts…', 'info', 1800);
     const sugestao = await _buscarOpenFoodFacts(codigo);
+    if (!aindaAtivo()) return;
     if (sugestao && confirm(`Não está no seu registro, mas achei na Open Food Facts:\n\n"${sugestao}"\n\nUsar esse nome?`)) {
         const pd = document.getElementById('produto');
         pd.value = sugestao; pd.dispatchEvent(new Event('change'));
-        _eanPendente[state.idAtivo] = codigo;
+        prender(); persistir();
         toast('Nome preenchido. Confira o fornecedor e o resto do item.', 'success');
         return;
     }
-
-    _eanPendente[state.idAtivo] = codigo;
-    toast('Código não encontrado. Digite o nome do produto — o código fica guardado e é salvo junto assim que essa pesagem for registrada.', 'info');
+    prender(''); persistir();
+    toast('Código guardado neste item. Digite o nome do produto — ele é salvo junto assim que a pesagem for registrada.', 'info');
 }
 
 /* Consulta pontual, sem chave, na base aberta da Open Food Facts (licença
@@ -4679,6 +4757,7 @@ async function _aplicarRemoto(path, j) {
     else if (path === 'aprendizado/ajustes_manuais.json') _restaurarExtras({ ajustes: j });
     else if (path === 'aprendizado/quarentena.json') _restaurarExtras({ quarentena: j });
     else if (path === 'cadastro/apelidos.json') _restaurarExtras({ apelidos: j });
+    else if (path === 'cadastro/codigos.json') _mesclarCodigos(j);
 }
 async function _puxar(c, R) {
     const st = _syncSt(); let n = 0;
@@ -4696,6 +4775,7 @@ async function _arquivosLocais(c) {
     H.forEach(x => { if (T[x.id] && T[x.id] >= (x.ua || x.ts)) return; const e = JSON.parse(JSON.stringify(x)); delete e.estado; if (!c.fotos) e.revs.forEach(r => r.estado.produtos.forEach(p => p.pallets.forEach(pl => { pl.foto = ''; }))); F.set(_pathConf(x.id), _stable(e)); });
     if (Object.keys(T).length) F.set('conferencias/_apagadas.json', _stable(T));
     F.set('aprendizado/ajustes_manuais.json', _stable(_lsGet(_K.aj, {}))); F.set('aprendizado/quarentena.json', _stable(_lsGet(_K.q, {}))); F.set('cadastro/apelidos.json', _stable(_apel()));
+    F.set('cadastro/codigos.json', _stable(_codigos()));
     return F;
 }
 function _mediasAutoTxt() {
@@ -5089,7 +5169,7 @@ async function prevAtualizar(manual) { if (_syncCfg()?.token) await sincronizar(
    tela do celular. Preto sobre branco fixo, independente do tema escuro. */
 function _blocoBarcodesScan(est, p, liqTotal) {
     const A = _apel(), kf = _canonFA(A, _kk(_fornDoItem(est, p))), kp = _canonPA(A, kf, _kk(p.nome));
-    const ean = _codigoProduto(kf, kp).ean;
+    const ean = _eanDoItem(p) || _codigoProduto(kf, kp).ean;
     const peso = liqTotal > 0 ? _codificarPeso(liqTotal) : '';
     const bloco = (codigo, legenda, vazio) => `<div class="vc-bcbloco">${codigo ? `<svg class="vc-bc" data-code="${_esc(codigo)}"></svg>` : `<div class="vc-bcvazio">${vazio}</div>`}<span class="vc-bcleg">${legenda}</span></div>`;
     return `<div class="vc-bcwrap">${bloco(ean, 'CÓDIGO DO PRODUTO', 'Produto sem código de barras cadastrado — use o 📷 ao lado do nome')}${bloco(peso, 'PESO LÍQUIDO', 'Sem peso lançado')}</div>`;
