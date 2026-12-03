@@ -1451,7 +1451,7 @@
                 <div id="forn-extras" data-pronto="0"></div>
                 <button type="button" class="btn-e-outros" id="btn-e-outros" onclick="adicionarFornecedorExtra()" hidden>＋ E outros</button>
             </div>
-            <div class="drawer-field">
+            <div class="drawer-field fld-login">
                 <label class="drawer-label">Data da Pesagem</label>
                 <input type="date" id="data-pesagem" class="drawer-input">
             </div>
@@ -1475,15 +1475,14 @@
                 <button class="btn-drawer-action so-conf" onclick="abrirPainel()">📈 Painel da carga</button>
                 <button class="btn-drawer-action so-conf" onclick="abrirNF()">🧾 Comparar NF</button>
                 <button class="btn-drawer-action so-conf" onclick="abrirAmostragem()">⚖ Amostragem</button>
-                <button class="btn-drawer-action so-conf" onclick="definirPIN()">🔐 PIN supervisor</button>
                 <button class="btn-drawer-action so-conf" onclick="abrirAssinaturas()">✍ Assinaturas</button>
-                <button class="btn-drawer-action so-conf" onclick="abrirCargas()">🚚 Cargas</button>
                 <button class="btn-drawer-action so-conf" onclick="abrirAprendizado()">📚 Aprendizado</button>
                 <button class="btn-drawer-action" onclick="abrirSync()">☁ Sincronizar</button>
             </div>
         </div>
         <div class="drawer-section">
-            <span class="drawer-section-title">⚙ Recursos Ativos</span>
+            <button type="button" id="recursos-toggle" class="recursos-toggle" onclick="toggleRecursos()" aria-expanded="false"><span class="drawer-section-title" style="margin:0">⚙ Recursos Ativos</span><span id="recursos-seta" class="rt-seta">▼</span></button>
+            <div id="recursos-corpo" hidden>
             <div class="drawer-field fld-login">
                 <label class="drawer-label">Nome deste aparelho</label>
                 <input type="text" id="cfg-disp-nome" class="drawer-input" placeholder="Ex.: Celular do João" autocomplete="off" onchange="salvarDispositivo()">
@@ -1564,6 +1563,7 @@
                 <div class="toggle-info"><span class="toggle-label">Vibração</span><span class="toggle-desc">Vibra em alertas e erros (precisa do sistema de alertas)</span></div>
                 <div class="toggle-switch"><input type="checkbox" id="cfg-vibra" checked onchange="aplicarConfig()"><span class="toggle-track"></span></div>
             </label>
+            </div>
             <button class="btn-drawer-action" style="width:100%;margin-top:10px" onclick="verificarAtualizacao()">🔄 Verificar atualização</button>
         </div>
     </div>
@@ -2126,7 +2126,7 @@ function renderizarTudo() {
     document.getElementById('conferente').value    = _nomeConferenteLogado() || state.conferente;
     document.getElementById('fornecedor').value    = state.fornecedor;
     renderizarFornecedoresExtras(); atualizarSeletorFornecedorItem();
-    document.getElementById('data-pesagem').value  = state.dataPesagem || _dataHoje();
+    state.dataPesagem = _dataHoje(); document.getElementById('data-pesagem').value = state.dataPesagem;   // a data é sempre a de hoje
     document.getElementById('validade-global').value = p.validade;
     document.getElementById('produto').value         = p.nome;
     document.getElementById('avulso-qcx').value      = p.avulsos.qcx;
@@ -2382,7 +2382,7 @@ function lerFormularioParaState() {
     state.fornecedor  = document.getElementById('fornecedor').value;
     const _fx = document.getElementById('forn-extras');
     if (_fx && _fx.dataset.pronto === '1') state.outrosFornecedores = Array.from(_fx.querySelectorAll('.forn-extra-input')).map(i => i.value);
-    state.dataPesagem = document.getElementById('data-pesagem').value;
+    state.dataPesagem = _dataHoje();   // sem campo: sempre a data atual
 
     const p = state.produtos[state.idAtivo];
     p.validade     = document.getElementById('validade-global').value;
@@ -3503,17 +3503,8 @@ async function baixarBackupCompleto() {
     toast('⬇ Backup completo baixado.', 'success');
 }
 
-/* 13 · PIN do supervisor */
-function definirPIN() {
-    if (appConfig.pin && prompt('PIN atual:') !== appConfig.pin) { toast('PIN incorreto.', 'error'); return; }
-    const novo = prompt('Novo PIN de 4 a 6 dígitos (deixe vazio para remover):');
-    if (novo === null) return;
-    if (novo !== '' && !/^\d{4,6}$/.test(novo)) { toast('Use de 4 a 6 dígitos.', 'error'); return; }
-    appConfig.pin = novo; salvarConfig(); toast(novo ? '🔐 PIN definido.' : 'PIN removido.', 'success');
-}
 const _autorizarOriginal = autorizarPallet;
 autorizarPallet = function (num) {
-    if (appConfig.pin && prompt('PIN do supervisor:') !== appConfig.pin) { toast('🔐 PIN incorreto. Autorização negada.', 'error'); vibrarForte(); return; }
     const pr = state.produtos[state.idAtivo];
     const A = _lsGet('pesagem_auditoria', []);
     A.unshift({ quando: new Date().toLocaleString('pt-BR'), prod: pr.nome || `Produto ${state.idAtivo + 1}`, pallet: num, tipo: pr.pallets[num - 1]?.override_red ? 'nível 2' : 'nível 1' });
@@ -3608,39 +3599,8 @@ function _anexoFotos(produtos) {
     return `<div style="break-before:page;page-break-before:always"><div style="font:800 11pt Sora,sans-serif;margin-bottom:5mm;color:#1c2b3a">ANEXO FOTOGRÁFICO</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:5mm">${F.map(f => `<figure style="margin:0;break-inside:avoid"><img src="${f.src}" style="width:100%;height:62mm;object-fit:cover;border:1px solid #dde3ea;border-radius:2mm"><figcaption style="font:600 8pt Sora,sans-serif;margin-top:1mm">${_esc(f.leg)}</figcaption></figure>`).join('')}</div></div>`;
 }
 
-/* 16 · Várias cargas (IndexedDB próprio, com fotos) */
-const _cdb = () => new Promise((ok, er) => { const r = indexedDB.open('PesagemCargasDB', 1); r.onupgradeneeded = () => r.result.createObjectStore('cargas', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => er(r.error); });
-const _cTx = async (modo, fn) => { const db = await _cdb(); return new Promise((ok, er) => { const tx = db.transaction('cargas', modo), rq = fn(tx.objectStore('cargas')); tx.oncomplete = () => ok(rq && rq.result); tx.onerror = () => er(tx.error); }); };
 const _temDados = () => state.produtos.some(p => p.nome || p.pallets.some(pl => pl.bto));
 
-function _estadoVazio() { state.fornecedor = ''; state.outrosFornecedores = []; state.dataPesagem = ''; state.produtos = [criarProduto()]; state.idAtivo = 0; }
-async function _estacionarAtual(titulo) {
-    lerFormularioParaState();
-    const c = { sid: _sid(), id: Date.now(), titulo: titulo || (state.fornecedor ? _tituloFornecedores(state) : 'Carga sem nome'), quando: new Date().toLocaleString('pt-BR'), estado: JSON.parse(JSON.stringify(exportarEstado())) };
-    await _cTx('readwrite', st => st.put(c));
-}
-async function abrirCargas() {
-    let L = []; try { L = (await _cTx('readonly', st => st.getAll())) || []; } catch { toast('Armazenamento indisponível.', 'error'); return; }
-    L.sort((a, b) => b.id - a.id);
-    let h = `<button style="${_BTN}" onclick="novaCarga()">➕ Guardar esta e começar nova carga</button><p style="font-size:11px;color:#6b7a8d;margin:8px 0">"Abrir" troca para a carga escolhida; a atual é guardada automaticamente.</p>`;
-    h += L.length ? L.map(x => `<div style="display:flex;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #dde3ea"><div style="flex:1;font-size:12px"><b>${_esc(x.titulo)}</b><br><span style="color:#6b7a8d">${x.quando} · ${x.estado.produtos.length} produto(s)</span></div><button style="${_BTN}" onclick="abrirCarga(${x.id})">Abrir</button><button style="${_BTN2}" onclick="excluirCarga(${x.id})">🗑</button></div>`).join('') : '<p style="font-size:13px;color:#6b7a8d">Nenhuma carga guardada.</p>';
-    _modal('🚚 Cargas em andamento', h);
-}
-async function novaCarga() {
-    lerFormularioParaState();
-    if (!_temDados()) { toast('A carga atual está vazia.', 'info'); return; }
-    const t = prompt('Nome da carga (placa, doca ou NF):', state.fornecedor || ''); if (t === null) return;
-    _aprender(true); _pausaApr = true;
-    await _estacionarAtual(t.trim()); _estadoVazio(); renderizarTudo(); _novoSid(); _pausaApr = false; _fecharModal(); toast('🚚 Carga guardada. Nova carga iniciada.', 'success');
-}
-async function abrirCarga(id) {
-    const x = await _cTx('readonly', st => st.get(id)); if (!x) return;
-    _aprender(true); lerFormularioParaState();
-    if (_temDados()) await _estacionarAtual();
-    await _cTx('readwrite', st => st.delete(id));
-    importarEstado(x.estado); if (x.sid && !x.estado.cid) _setCid(x.sid); _limparUndo(); renderizarTudo(); _fecharModal(); toast(`🚚 Carga "${x.titulo}" aberta.`, 'success');
-}
-async function excluirCarga(id) { mostrarConfirm('Excluir esta carga guardada?', '🗑', async () => { await _cTx('readwrite', st => st.delete(id)); abrirCargas(); }); }
 
 /* ══ V15 · APRENDIZADO, DATA DIGITÁVEL, TECLADO ══ */
 
@@ -3795,29 +3755,9 @@ function _eanValido(c) {
     }
     return { ok: false };
 }
-/* PIN do supervisor numa janelinha própria (em vez do prompt do navegador). */
-function _pedirPIN(titulo, cb) {
-    document.getElementById('pin-overlay-v1')?.remove();
-    const o = document.createElement('div'); o.id = 'pin-overlay-v1';
-    o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:5000;display:flex;align-items:center;justify-content:center;padding:20px';
-    const bt = 'flex:1;border:0;border-radius:10px;padding:12px;font:700 13px Sora,sans-serif;cursor:pointer';
-    o.innerHTML = `<div style="background:#fff;color:#1c2b3a;width:100%;max-width:320px;border-radius:16px;padding:20px;font-family:Sora,sans-serif;text-align:center"><div style="font-size:28px">🔐</div><b style="display:block;margin:6px 0 4px">${_esc(titulo)}</b><p style="font-size:12px;color:#6b7a8d;margin:0 0 12px">Digite o PIN do supervisor.</p><input id="pin-v1-in" type="password" inputmode="numeric" autocomplete="off" maxlength="6" style="width:100%;box-sizing:border-box;text-align:center;font:700 22px 'DM Mono',monospace;letter-spacing:8px;padding:10px;border:2px solid #cbd5e0;border-radius:10px;background:#fff;color:#1c2b3a"><div id="pin-v1-err" style="color:#c0392b;font-size:12px;min-height:16px;margin-top:6px"></div><div style="display:flex;gap:8px;margin-top:8px"><button type="button" id="pin-v1-no" style="${bt};background:#e8edf2;color:#1c2b3a">Cancelar</button><button type="button" id="pin-v1-ok" style="${bt};background:#1a6b3c;color:#fff">Confirmar</button></div></div>`;
-    document.body.appendChild(o);
-    const inp = o.querySelector('#pin-v1-in'), err = o.querySelector('#pin-v1-err');
-    const ok = () => { if (inp.value === String(appConfig.pin)) { o.remove(); cb(); } else { err.textContent = 'PIN incorreto.'; inp.value = ''; try { vibrarForte(); } catch {} inp.focus(); } };
-    o.querySelector('#pin-v1-ok').onclick = ok; o.querySelector('#pin-v1-no').onclick = () => o.remove();
-    inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
-    setTimeout(() => inp.focus(), 80);
-}
-/* Confirmação de leitura: sempre mostra o que vai acontecer e em qual item; se for SUBSTITUIR algo já preenchido e houver PIN, exige o PIN. */
-function _confirmarLeitura(msg, arriscado, cb, aud) {
-    mostrarConfirm(msg, arriscado ? '⚠' : '📷', () => {
-        if (arriscado && appConfig.pin) _pedirPIN('Autorização do supervisor', () => {
-            try { const A = _lsGet('pesagem_auditoria', []); A.unshift({ quando: new Date().toLocaleString('pt-BR'), prod: aud || '—', pallet: '—', tipo: 'troca de código lido (PIN)' }); _lsSet('pesagem_auditoria', A.slice(0, 50)); } catch {}
-            cb();
-        });
-        else cb();
-    }, arriscado ? 'amber' : 'green');
+/* Confirmação de leitura: sempre mostra o que vai acontecer e em qual item; ao SUBSTITUIR algo já preenchido o aviso fica em destaque (a decisão é de quem está conferindo). */
+function _confirmarLeitura(msg, arriscado, cb) {
+    mostrarConfirm(msg, arriscado ? '⚠' : '📷', cb, arriscado ? 'amber' : 'green');
 }
 
 /* Junta as duas fontes pra um produto específico: EAN (local) + kg/fatiado/
@@ -4119,7 +4059,7 @@ async function _resolverEAN(codigo) {
         return;
     }
 
-    // Código novo. Item já com nome: só associa (pedindo PIN se for trocar um código já registrado).
+    // Código novo. Item já com nome: só associa (avisa em destaque se for trocar um código já registrado).
     if (nomeAtual) {
         const A = _apel(), forn = _fornDoItem(state, p) || 'Sem fornecedor', kf = _canonFA(A, _kk(forn)), kp = _canonPA(A, kf, _kk(nomeAtual));
         const outro = _codigos()[kf + '|' + kp]?.ean || '', troca = !!outro && outro !== codigo;
@@ -5133,20 +5073,45 @@ function _aplicarAcesso() {
     h.classList.toggle('modo-prev', lib && _funcao() === 'prevencao');
     _atualizarFaixa();
 }
+function toggleRecursos() {
+    const c = document.getElementById('recursos-corpo'), abrir = c.hidden;
+    c.hidden = !abrir;
+    document.getElementById('recursos-seta').textContent = abrir ? '▲' : '▼';
+    document.getElementById('recursos-toggle').setAttribute('aria-expanded', abrir ? 'true' : 'false');
+    if (abrir) setTimeout(() => c.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 60);
+}
 /* nome de quem fez o login (só vale com acesso liberado); função comum e protegida contra uso antes da hora */
 function _nomeConferenteLogado() { try { return _acessoLiberado() ? (_disp().nome || '').trim() : ''; } catch { return ''; } }
 function _atualizarFaixa() {
     const el = document.getElementById('faixa-usuario'); if (!el) return;
     const nome = _nomeConferenteLogado();
     el.className = nome ? 'on' : '';
-    el.innerHTML = nome ? `${_funcao() === 'prevencao' ? '👁 Prevenção' : '✏ Conferente'}: <b>${_esc(nome)}</b>` : '';
+    const prev = _funcao() === 'prevencao';
+    el.innerHTML = nome ? `<span class="fu-txt">${prev ? '👁 Prevenção' : '✏ Conferente'}: <b>${_esc(nome)}</b></span><button type="button" class="fu-troca" onclick="trocarModo()">${prev ? '✏ Conferente' : '👁 Prevenção'}</button>` : '';
+}
+/* Troca entre Conferente e Prevenção sem precisar sair do acesso. O nome continua o mesmo. */
+function trocarModo() {
+    const d = _disp(), novo = d.funcao === 'prevencao' ? 'conferente' : 'prevencao', rotulo = novo === 'prevencao' ? 'Prevenção' : 'Conferente';
+    mostrarConfirm(`Trocar para o modo ${rotulo}? O app vai reiniciar.`, novo === 'prevencao' ? '👁' : '✏', async () => {
+        if (novo === 'conferente') {   // o modo Conferente grava no repositório: o token precisa ter permissão de escrita
+            try {
+                const r = await Promise.race([_gh(_repoPath(_syncCfg())), new Promise((_, rj) => setTimeout(rj, 8000))]);
+                if (r.json.permissions && r.json.permissions.push === false) { toast('⚠ Este token é somente leitura. Entre com um token de escrita para atuar como Conferente.', 'error', 6000); return; }
+            } catch { /* sem internet: segue; se faltar permissão, a sincronização avisa */ }
+        } else { try { await _histAutoAgora(true); } catch {} }   // saindo de Conferente: guarda o que estava em andamento
+        try { persistir(); } catch {}
+        _lsSet('pesagem_dispositivo', Object.assign({}, d, { funcao: novo }));
+        toast(novo === 'prevencao' ? '👁 Abrindo no modo Prevenção…' : '✏ Abrindo no modo Conferente…', 'success');
+        setTimeout(() => location.reload(), 600);
+    }, 'green');
 }
 _aplicarAcesso();
 (function () {
     const st = document.createElement('style');
     st.textContent = 'html.modo-basico .btn-hamburger,html.modo-basico #btn-enviar,html.modo-basico #btn-scan-ean,html.modo-basico #btn-imprimir{display:none!important}'
         + '#aviso-basico{display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#3a2e12;color:#f5d78a;font:500 12px/1.35 Sora,sans-serif}'
-        + '.fld-login{display:none!important}#faixa-usuario{display:none;text-align:center;padding:7px 14px;background:#12301f;color:#9be7b6;font:500 12px Sora,sans-serif;letter-spacing:.3px;user-select:none;-webkit-user-select:none}#faixa-usuario.on{display:block}#faixa-usuario b{color:#e8fff1;font-weight:700}'
+        + '.recursos-toggle{all:unset;box-sizing:border-box;display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;-webkit-tap-highlight-color:transparent;padding:4px 0 10px}.recursos-toggle .rt-seta{font-size:15px;line-height:1;opacity:.75}#recursos-corpo[hidden]{display:none!important}'
+        + '.fld-login{display:none!important}#faixa-usuario{display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 14px;background:#12301f;color:#9be7b6;font:500 12px Sora,sans-serif;letter-spacing:.3px;user-select:none;-webkit-user-select:none}#faixa-usuario.on{display:flex}#faixa-usuario .fu-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#faixa-usuario .fu-troca{flex:0 0 auto;border:1px solid rgba(155,231,182,.45);border-radius:999px;background:transparent;color:#9be7b6;font:700 11px Sora,sans-serif;padding:5px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent}#faixa-usuario b{color:#e8fff1;font-weight:700}'
         + 'html.modo-basico #aviso-basico{display:flex}#aviso-basico button{flex:0 0 auto;border:0;border-radius:8px;padding:8px 14px;background:#f5a623;color:#1c1400;font:700 12px Sora,sans-serif;cursor:pointer}';
     document.head.appendChild(st);
 })();
