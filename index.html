@@ -1535,6 +1535,10 @@
                 <div class="toggle-info"><span class="toggle-label">Leitor de código de barras</span><span class="toggle-desc">Botão 📷 ao lado do nome do produto</span></div>
                 <div class="toggle-switch"><input type="checkbox" id="cfg-scanner" checked onchange="aplicarConfig()"><span class="toggle-track"></span></div>
             </label>
+            <label class="toggle-item" for="cfg-pcxp">
+                <div class="toggle-info"><span class="toggle-label">Peso padrão da caixa</span><span class="toggle-desc">Um campo único vale para todos os itens da conferência</span></div>
+                <div class="toggle-switch"><input type="checkbox" id="cfg-pcxp" onchange="aplicarConfig()"><span class="toggle-track"></span></div>
+            </label>
             <label class="toggle-item" for="cfg-pd">
                 <div class="toggle-info"><span class="toggle-label">Peso desejado</span><span class="toggle-desc">Painel 🎯 com o peso alvo do item</span></div>
                 <div class="toggle-switch"><input type="checkbox" id="cfg-pd" checked onchange="aplicarConfig()"><span class="toggle-track"></span></div>
@@ -1616,6 +1620,13 @@
                     </div>
                 </div>
             </div>
+        </div>
+
+        <!-- Peso padrão da caixa (opcional: Recursos Ativos) -->
+        <div class="form-section" id="pcxp-wrap">
+            <label class="field-label">📦 Peso padrão da caixa (g→kg)</label>
+            <input type="text" inputmode="numeric" id="pcx-padrao" placeholder="Ex.: 450" autocomplete="off" oninput="_pcxPadraoDigitou()" onchange="definirPcxPadrao(this.value)">
+            <div style="font-size:11px;opacity:.7;margin-top:6px">Vale para todos os itens e pallets que ainda não têm peso de caixa. Quem já tem um peso próprio não é alterado.</div>
         </div>
 
         <!-- Pallets -->
@@ -1768,7 +1779,7 @@
 
 const CONFIG_KEY = 'pesagem_config_v8';
 const appConfig = { alerts:true, autocomplete:true, autosave:true, confirmador:true, avulsos:true, camera:true, detalhes:true, tolTara:45,
-                    scanner:true, pesoDesejado:true, aprendizado:true, offLookup:true, desfazer:true, enviar:true, vibracao:true, vivo:true };
+                    scanner:true, pesoDesejado:true, aprendizado:true, offLookup:true, desfazer:true, enviar:true, vibracao:true, vivo:true, pcxPadrao:false };
 /* Interruptores "simples": [chave no appConfig, id do checkbox, classe aplicada no <body> quando DESLIGADO (ou null se só a lógica consulta appConfig)] */
 const _CFG_SIMPLES = [
     ['scanner',      'cfg-scanner', 'no-scan'],
@@ -1778,7 +1789,8 @@ const _CFG_SIMPLES = [
     ['desfazer',     'cfg-undo',    'no-undo'],
     ['enviar',       'cfg-enviar',  'no-enviar'],
     ['vibracao',     'cfg-vibra',   null],
-    ['vivo',         'cfg-vivo',    null]
+    ['vivo',         'cfg-vivo',    null],
+    ['pcxPadrao',    'cfg-pcxp',    'no-pcxp']
 ];
 function aplicarClassesConfig() {
     document.body.classList.toggle('no-confirmadores', !appConfig.confirmador);
@@ -1826,7 +1838,7 @@ function aplicarConfig() {
 
 const FORMATO_3 = { minimumFractionDigits: 3, maximumFractionDigits: 3 };
 
-const state = { cid:'', tk:'', baseRev:'', conferente:'', fornecedor:'', outrosFornecedores:[], dataPesagem:'', idAtivo:0, produtos:[] };
+const state = { cid:'', tk:'', baseRev:'', conferente:'', fornecedor:'', outrosFornecedores:[], dataPesagem:'', pesoCxPadrao:'', idAtivo:0, produtos:[] };
 
 function criarProduto() {
     return {
@@ -2020,6 +2032,7 @@ function exportarEstado() {
        antigas ou de um fornecedor só continuam idênticas (mesmo hash) e sincronizam sem conflito falso. */
     const out = { versao:'V8', esquema:2, cid:_cid(), tk:state.tk || '', baseRev:state.baseRev || '', conferente:state.conferente, fornecedor:state.fornecedor, dataPesagem:state.dataPesagem, produtos:state.produtos.map(p => p.fornIdx ? p : (({ fornIdx, ...resto }) => resto)(p)) };
     if ((state.outrosFornecedores || []).length) out.outrosFornecedores = state.outrosFornecedores;
+    if ((state.pesoCxPadrao || '').trim()) out.pesoCxPadrao = state.pesoCxPadrao.trim();   // só grava quando usado (conferências antigas seguem idênticas)
     return out;
 }
 
@@ -2028,7 +2041,7 @@ function importarEstado(raw, opts = {}) {
     state.conferente  = raw.conferente  || '';
     state.fornecedor  = raw.fornecedor  || '';
     state.outrosFornecedores = Array.isArray(raw.outrosFornecedores) ? raw.outrosFornecedores.map(x => String(x ?? '')) : [];
-    state.dataPesagem = raw.dataPesagem || '';
+    state.dataPesagem = raw.dataPesagem || ''; state.pesoCxPadrao = String(raw.pesoCxPadrao || '');
     _setCid(raw.cid || (opts.boot && localStorage.getItem('pesagem_cid_atual')) || _gerarCid()); state.tk = raw.tk || ''; state.baseRev = raw.baseRev || '';
     state.produtos = raw.produtos.map(p => ({
         ...criarProduto(), ...p,
@@ -2127,6 +2140,7 @@ function renderizarTudo() {
     document.getElementById('fornecedor').value    = state.fornecedor;
     renderizarFornecedoresExtras(); atualizarSeletorFornecedorItem();
     state.dataPesagem = _dataHoje(); document.getElementById('data-pesagem').value = state.dataPesagem;   // a data é sempre a de hoje
+    _setValorSemFoco(document.getElementById('pcx-padrao'), state.pesoCxPadrao || '');
     document.getElementById('validade-global').value = p.validade;
     document.getElementById('produto').value         = p.nome;
     document.getElementById('avulso-qcx').value      = p.avulsos.qcx;
@@ -2515,6 +2529,20 @@ function removerPallet(idx) {
         toast('Pallet removido', 'info');
     });
 }
+/* Peso padrão da caixa: preenche o P. Caixa de todo pallet que está vazio (ou que ainda tem o padrão anterior). Quem tem peso próprio não muda. */
+let _pcxpT = null;
+function _pcxPadraoDigitou() { clearTimeout(_pcxpT); _pcxpT = setTimeout(() => definirPcxPadrao(document.getElementById('pcx-padrao').value), 700); }
+function definirPcxPadrao(v) {
+    clearTimeout(_pcxpT);
+    v = String(v || '').trim();
+    const antigo = state.pesoCxPadrao || '';
+    if (v === antigo) return;
+    lerFormularioParaState();
+    state.pesoCxPadrao = v; let n = 0;
+    state.produtos.forEach(p => p.pallets.forEach(pl => { const a = String(pl.pcx || '').trim(); if (a === '' || a === antigo) { pl.pcx = v; n++; } }));
+    renderizarTudo(); persistir();
+    toast(v ? `📦 Peso padrão aplicado em ${n} pallet(s).` : '📦 Peso padrão removido (os pesos já preenchidos continuam).', 'success');
+}
 function novoProduto() {
     const valGlobal = document.getElementById('validade-global').value;
     const bloco1    = document.querySelector('.pallet-block[data-id="1"]');
@@ -2526,6 +2554,7 @@ function novoProduto() {
     lerFormularioParaState();
     salvarHistorico();
     const _novo = criarProduto(); _novo.fornIdx = state.produtos[state.idAtivo].fornIdx || 0; // item novo herda o fornecedor do anterior
+    if (appConfig.pcxPadrao !== false && (state.pesoCxPadrao || '').trim()) _novo.pallets.forEach(pl => { if (!String(pl.pcx || '').trim()) pl.pcx = state.pesoCxPadrao; });   // item novo já nasce com o peso padrão da caixa
     state.produtos.push(_novo);
     state.idAtivo = state.produtos.length - 1;
     renderizarTudo();
@@ -3327,7 +3356,7 @@ function _seloOk(rec, todas) { return (todas ? rec.revs : [_cabeca(rec)]).every(
 function _selo(rec) {
     if (!_seloOk(rec)) return { ico: '⚠', txt: 'selo inválido', cls: 'bad' };
     if (rec.conflito) return { ico: '🔀', txt: 'versões divergentes', cls: 'warn' };
-    return rec.status === 'final' ? { ico: '🔒', txt: 'selada', cls: 'ok' } : { ico: '✏', txt: 'em andamento', cls: 'warn' };
+    return rec.status === 'final' ? { ico: '🔒', txt: 'selada', cls: 'ok' } : { ico: '✏', txt: _cabeca(rec).reaberta ? 'reaberta (selada anterior guardada)' : 'em andamento', cls: 'warn' };
 }
 const _hLista = async () => ((await _hTx('readonly', st => st.getAll())) || []).map(_migrarRegistro).sort((a, b) => (b.ua || b.ts || 0) - (a.ua || a.ts || 0));
 const _hGet = async id => { const e = await _hTx('readonly', st => st.get(id)); return e ? _migrarRegistro(e) : null; };
@@ -3404,6 +3433,7 @@ async function histSalvar(status = 'final', opt = {}) {
     if (_funcao() === 'prevencao') return false;
     lerFormularioParaState(); if (!_temDados()) return false;
     let rec = await _hGet(_cid());
+    const eraAuto = status === 'auto';
     if (status === 'auto') status = rec?.status || 'andamento';
     if (rec && !state.tk) state.tk = rec.tk;
     if (!state.tk) state.tk = _tkNovo();
@@ -3411,6 +3441,7 @@ async function histSalvar(status = 'final', opt = {}) {
     let origem = null;
     if (rec) {
         const dg = _diagnosticar(rec, atual), head = _cabeca(rec);
+        if (eraAuto && rec.status === 'final' && dg.mudou && !dg.problema) status = 'andamento';   // mexeu numa conferência finalizada: nova revisão REABERTA; a revisão selada anterior continua intacta
         if (!dg.mudou && !dg.tokenInvalido) {
             const fotosDif = JSON.stringify((atual.produtos || []).map(p => (p.pallets || []).map(pl => pl.foto || ''))) !== JSON.stringify((head.estado.produtos || []).map(p => (p.pallets || []).map(pl => pl.foto || '')));
             if (rec.status === status) { if (fotosDif) { head.estado = atual; _espelhar(rec); await _hTx('readwrite', st => st.put(rec)); } state.baseRev = rec.h; _ultimoSalvar = { msg: `Sem mudanças (rev ${rec.n}).`, n: rec.n }; return true; }
@@ -3481,8 +3512,8 @@ async function histAbrir(id) {
     if (_funcao() === 'prevencao') return;
     const x = await _hGet(id); if (!x) return;
     if (id === state.cid) { toast('Esta conferência já está aberta na tela.', 'info'); _fecharModal(); return; }
-    const outro = x.status === 'andamento' && x.disp && x.disp.id !== _device(), s2 = _selo(x);
-    const aviso = (outro ? `ATENÇÃO: está EM ANDAMENTO no aparelho "${x.disp.nome}" (${x.conferente || 'sem conferente'}, atualizada ${_haTxt(x.ua || x.ts)}). Abrir aqui pode gerar conflito. ` : '') + (s2.cls === 'bad' ? 'ATENÇÃO: o selo desta conferência é inválido (o conteúdo foi alterado fora do app). ' : '') + (x.status === 'final' ? `Esta conferência está FINALIZADA (selada, rev ${x.n}). Reabrir cria uma NOVA REVISÃO; a versão selada continua guardada. ` : '');
+    const outro = x.status === 'andamento' && x.disp && x.disp.id !== _device(), s2 = _seloOk(x, true) ? _selo(x) : { ico: '⚠', txt: 'selo inválido', cls: 'bad' };   // ao abrir, confere TODAS as revisões (na lista, só a última)
+    const aviso = (outro ? `ATENÇÃO: está EM ANDAMENTO no aparelho "${x.disp.nome}" (${x.conferente || 'sem conferente'}, atualizada ${_haTxt(x.ua || x.ts)}). Abrir aqui pode gerar conflito. ` : '') + (s2.cls === 'bad' ? 'ATENÇÃO: o selo desta conferência é inválido (alguma revisão foi alterada fora do app). ' : '') + (x.status === 'final' ? `Esta conferência está FINALIZADA (selada, rev ${x.n}). Reabrir cria uma NOVA REVISÃO; a versão selada continua guardada. ` : '');
     mostrarConfirm(aviso + 'Abrir esta conferência? O que está na tela agora é guardado antes (nunca sobrescreve outra conferência).', (outro || s2.cls === 'bad') ? '⚠' : '🗂', async () => {
         _aprender(true); try { await histSalvar('auto', { silencioso: true }); } catch {}
         const est = JSON.parse(JSON.stringify(x.estado)); if (!est.dataPesagem) est.dataPesagem = new Date(x.criada || x.ts || Date.now()).toISOString().slice(0, 10);
@@ -5111,6 +5142,7 @@ _aplicarAcesso();
     st.textContent = 'html.modo-basico .btn-hamburger,html.modo-basico #btn-enviar,html.modo-basico #btn-scan-ean,html.modo-basico #btn-imprimir{display:none!important}'
         + '#aviso-basico{display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#3a2e12;color:#f5d78a;font:500 12px/1.35 Sora,sans-serif}'
         + '.recursos-toggle{all:unset;box-sizing:border-box;display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;-webkit-tap-highlight-color:transparent;padding:4px 0 10px}.recursos-toggle .rt-seta{font-size:15px;line-height:1;opacity:.75}#recursos-corpo[hidden]{display:none!important}'
+        + 'body.no-pcxp #pcxp-wrap{display:none}'
         + '.fld-login{display:none!important}#faixa-usuario{display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 14px;background:#12301f;color:#9be7b6;font:500 12px Sora,sans-serif;letter-spacing:.3px;user-select:none;-webkit-user-select:none}#faixa-usuario.on{display:flex}#faixa-usuario .fu-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#faixa-usuario .fu-troca{flex:0 0 auto;border:1px solid rgba(155,231,182,.45);border-radius:999px;background:transparent;color:#9be7b6;font:700 11px Sora,sans-serif;padding:5px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent}#faixa-usuario b{color:#e8fff1;font-weight:700}'
         + 'html.modo-basico #aviso-basico{display:flex}#aviso-basico button{flex:0 0 auto;border:0;border-radius:8px;padding:8px 14px;background:#f5a623;color:#1c1400;font:700 12px Sora,sans-serif;cursor:pointer}';
     document.head.appendChild(st);
