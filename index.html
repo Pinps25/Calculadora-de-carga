@@ -1441,7 +1441,7 @@
         <div class="drawer-section sec-conf">
             <span class="drawer-section-title">👤 Identificação</span>
             <div id="conf-id-info" class="conf-id-info"></div>
-            <div class="drawer-field">
+            <div class="drawer-field fld-login">
                 <label class="drawer-label">Conferente</label>
                 <input type="text" id="conferente" class="drawer-input" placeholder="Nome do conferente">
             </div>
@@ -1484,11 +1484,11 @@
         </div>
         <div class="drawer-section">
             <span class="drawer-section-title">⚙ Recursos Ativos</span>
-            <div class="drawer-field">
+            <div class="drawer-field fld-login">
                 <label class="drawer-label">Nome deste aparelho</label>
                 <input type="text" id="cfg-disp-nome" class="drawer-input" placeholder="Ex.: Celular do João" autocomplete="off" onchange="salvarDispositivo()">
             </div>
-            <div class="drawer-field">
+            <div class="drawer-field fld-login">
                 <label class="drawer-label">Função deste aparelho</label>
                 <select id="cfg-disp-funcao" class="drawer-input" onchange="salvarDispositivo()"><option value="conferente">Conferente (faz as conferências)</option><option value="prevencao">Prevenção (só acompanha)</option></select>
             </div>
@@ -1572,8 +1572,10 @@
     </div>
 </div>
 
+<div id="faixa-usuario"></div>
 <!-- Main Card -->
 <div class="card">
+    <div id="aviso-basico"><span>🔒 <b>Modo básico.</b> Para desbloquear todas as funções é preciso acesso autorizado.</span><button type="button" onclick="mostrarLogin()">Entrar</button></div>
     <div class="app-header">
         <div class="header-top">
             <button class="btn-hamburger" onclick="abrirDrawer()" aria-label="Menu configurações">
@@ -2121,7 +2123,7 @@ function _atribuirFornecedorAoItem(nome) {
 
 function renderizarTudo() {
     const p = state.produtos[state.idAtivo];
-    document.getElementById('conferente').value    = state.conferente;
+    document.getElementById('conferente').value    = _nomeConferenteLogado() || state.conferente;
     document.getElementById('fornecedor').value    = state.fornecedor;
     renderizarFornecedoresExtras(); atualizarSeletorFornecedorItem();
     document.getElementById('data-pesagem').value  = state.dataPesagem || _dataHoje();
@@ -2376,7 +2378,7 @@ function calcular(silencioso = false) {
 }
 
 function lerFormularioParaState() {
-    state.conferente  = document.getElementById('conferente').value;
+    state.conferente  = _nomeConferenteLogado() || document.getElementById('conferente').value;
     state.fornecedor  = document.getElementById('fornecedor').value;
     const _fx = document.getElementById('forn-extras');
     if (_fx && _fx.dataset.pronto === '1') state.outrosFornecedores = Array.from(_fx.querySelectorAll('.forn-extra-input')).map(i => i.value);
@@ -4875,21 +4877,29 @@ function abrirSync() {
 }
 function syncFotos(v) { const c = _syncCfg(); c.fotos = !!v; _lsSet(_SC, c); _syncAgendar(1000); }
 function syncAgora() { const c = _syncCfg(); if (c.bloqueado) { c.bloqueado = false; _lsSet(_SC, c); _syncAvisou = false; } sincronizar(true); }
-function syncDesconectar() { mostrarConfirm('Desconectar do GitHub? Seus dados continuam no aparelho e no repositório.', '☁', () => { try { localStorage.removeItem(_SC); localStorage.removeItem(_SS); } catch {} _syncErr = ''; abrirSync(); }, 'warning'); }
-async function syncConectar() {
-    const raw = document.getElementById('sy-repo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, ''), token = document.getElementById('sy-token').value.trim(), fotos = document.getElementById('sy-fotos').checked;
-    const [owner, repo] = raw.split('/'); const el = document.getElementById('sync-status');
-    if (!owner || !repo || !token) { el.innerHTML = '<span style="color:#c0392b;font-size:12px">Preencha repositório e token.</span>'; return; }
-    el.textContent = 'Verificando…';
-    const base = (_syncCfg()?.api) || window._syncApi || undefined, tmp = { owner, repo, token, branch: 'main', fotos, api: base };
+function syncDesconectar() { mostrarConfirm('Desconectar do GitHub? Seus dados continuam no aparelho e no repositório.', '☁', () => { try { localStorage.removeItem(_SC); localStorage.removeItem(_SS); } catch {} _syncErr = ''; document.getElementById('modal-v10')?.remove(); _aplicarAcesso(); mostrarLogin(); }, 'warning'); }
+/* Conecta ao repositório. Devolve '' se deu certo, ou o texto do erro. (Usado pelo login e pela janela de sincronização.) */
+async function _conectarGit(raw0, token, fotos) {
+    const raw = String(raw0 || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
+    const [owner, repo] = raw.split('/');
+    if (!owner || !repo || !token) return 'Preencha repositório e token.';
+    const base = (_syncCfg()?.api) || window._syncApi || undefined, tmp = { owner, repo, token, branch: 'main', fotos: !!fotos, api: base };
     _lsSet(_SC, tmp);
     try {
-        const r = await _gh(_repoPath(tmp));
-        if (r.json.private !== true) { localStorage.removeItem(_SC); el.innerHTML = '<span style="color:#c0392b;font-size:12px">Este repositório é PÚBLICO. Use um repositório privado.</span>'; return; }
-        if (r.json.permissions && r.json.permissions.push === false && _funcao() !== 'prevencao') { localStorage.removeItem(_SC); el.innerHTML = '<span style="color:#c0392b;font-size:12px">O token não tem permissão de escrita (Contents: Read and write).</span>'; return; }
+        const r = await Promise.race([_gh(_repoPath(tmp)), new Promise((_, rj) => setTimeout(() => rj(new Error('Sem resposta do GitHub. Confira a internet e tente de novo.')), 20000))]);
+        if (r.json.private !== true) { localStorage.removeItem(_SC); return 'Este repositório é PÚBLICO. Use um repositório privado.'; }
+        if (r.json.permissions && r.json.permissions.push === false && _funcao() !== 'prevencao') { localStorage.removeItem(_SC); return 'O token não tem permissão de escrita (Contents: Read and write).'; }
         tmp.branch = r.json.default_branch || 'main'; _lsSet(_SC, tmp); _syncAvisou = false;
-        await sincronizar(true); abrirSync();
-    } catch (e) { localStorage.removeItem(_SC); el.innerHTML = `<span style="color:#c0392b;font-size:12px">${e.status === 404 ? 'Repositório não encontrado (ou o token não enxerga ele).' : e.auth ? 'Token recusado.' : _esc(e.message)}</span>`; }
+        setTimeout(() => sincronizar(true), 50);   // a 1ª sincronização pode demorar: roda por trás, sem segurar a tela de login
+        return '';
+    } catch (e) { localStorage.removeItem(_SC); return e.status === 404 ? 'Repositório não encontrado (ou o token não enxerga ele).' : e.auth ? 'Token recusado.' : (e.message || 'Erro de conexão.'); }
+}
+async function syncConectar() {
+    const el = document.getElementById('sync-status');
+    el.textContent = 'Verificando…';
+    const err = await _conectarGit(document.getElementById('sy-repo').value, document.getElementById('sy-token').value.trim(), document.getElementById('sy-fotos').checked);
+    if (err) { el.innerHTML = `<span style="color:#c0392b;font-size:12px">${_esc(err)}</span>`; return; }
+    _aplicarAcesso(); abrirSync();
 }
 document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => sincronizar(false), 3500);
@@ -5113,7 +5123,88 @@ function _vivoLinhaStatus() {
 const _disp = () => Object.assign({ nome: '', funcao: 'conferente' }, _lsGet('pesagem_dispositivo', {}));
 const _funcao = () => _disp().funcao === 'prevencao' ? 'prevencao' : 'conferente';
 const _nomeDisp = () => (_disp().nome || '').trim() || ('Aparelho ' + _device().slice(-4));
-document.documentElement.classList.toggle('modo-prev', _funcao() === 'prevencao');
+/* ══════════ ACESSO · LOGIN = repositório + token do GitHub (os mesmos da sincronização) ══════════
+   Sem acesso o app abre só na pesagem básica. Com o repositório e o token certos, libera tudo. Assim todos os aparelhos
+   ficam conectados e ajudam o aprendizado. (É uma trava de uso, não uma proteção contra quem entende de programação.) */
+const _acessoLiberado = () => !!_syncCfg()?.token;
+function _aplicarAcesso() {
+    const lib = _acessoLiberado(), h = document.documentElement;
+    h.classList.toggle('modo-basico', !lib);
+    h.classList.toggle('modo-prev', lib && _funcao() === 'prevencao');
+    _atualizarFaixa();
+}
+/* nome de quem fez o login (só vale com acesso liberado); função comum e protegida contra uso antes da hora */
+function _nomeConferenteLogado() { try { return _acessoLiberado() ? (_disp().nome || '').trim() : ''; } catch { return ''; } }
+function _atualizarFaixa() {
+    const el = document.getElementById('faixa-usuario'); if (!el) return;
+    const nome = _nomeConferenteLogado();
+    el.className = nome ? 'on' : '';
+    el.innerHTML = nome ? `${_funcao() === 'prevencao' ? '👁 Prevenção' : '✏ Conferente'}: <b>${_esc(nome)}</b>` : '';
+}
+_aplicarAcesso();
+(function () {
+    const st = document.createElement('style');
+    st.textContent = 'html.modo-basico .btn-hamburger,html.modo-basico #btn-enviar,html.modo-basico #btn-scan-ean,html.modo-basico #btn-imprimir{display:none!important}'
+        + '#aviso-basico{display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#3a2e12;color:#f5d78a;font:500 12px/1.35 Sora,sans-serif}'
+        + '.fld-login{display:none!important}#faixa-usuario{display:none;text-align:center;padding:7px 14px;background:#12301f;color:#9be7b6;font:500 12px Sora,sans-serif;letter-spacing:.3px;user-select:none;-webkit-user-select:none}#faixa-usuario.on{display:block}#faixa-usuario b{color:#e8fff1;font-weight:700}'
+        + 'html.modo-basico #aviso-basico{display:flex}#aviso-basico button{flex:0 0 auto;border:0;border-radius:8px;padding:8px 14px;background:#f5a623;color:#1c1400;font:700 12px Sora,sans-serif;cursor:pointer}';
+    document.head.appendChild(st);
+})();
+/* trava de verdade nas funções (esconder o botão não basta): sem acesso, abre o login */
+['abrirDrawer', 'abrirHistorico', 'salvarEEnviar', 'abrirScannerEAN', 'abrirTelaConferencia', 'abrirSync'].forEach(n => {
+    const f = window[n]; if (typeof f !== 'function') return;
+    window[n] = function () { if (_acessoLiberado()) return f.apply(this, arguments); toast('🔒 Acesso autorizado necessário.', 'warning', 3000); mostrarLogin(); };
+});
+function mostrarLogin() {
+    document.getElementById('login-v1')?.remove();
+    const d = _disp(), c = _syncCfg();
+    const o = document.createElement('div'); o.id = 'login-v1';
+    o.style.cssText = 'position:fixed;inset:0;z-index:6000;background:#0f1720;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;font-family:Sora,sans-serif;color:#e8eef3';
+    const inp = 'width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:2px solid #2a3b4c;background:#16222e;color:#e8eef3;font:500 15px Sora,sans-serif;margin:4px 0 14px';
+    const lb = 'font:700 11px Sora,sans-serif;color:#a9bccd;letter-spacing:.6px';
+    const op = (v, t, sub) => `<button type="button" class="lg-op" data-v="${v}" onclick="_loginModo('${v}')" style="flex:1;text-align:left;border-radius:12px;padding:12px;border:2px solid #2a3b4c;background:#16222e;color:#e8eef3;font:700 14px Sora,sans-serif;cursor:pointer">${t}<small style="display:block;font:500 11px Sora,sans-serif;color:#a9bccd;margin-top:3px">${sub}</small></button>`;
+    o.innerHTML = `<div style="width:100%;max-width:440px"><div style="text-align:center;margin:8px 0 18px"><div style="font-size:34px">🔐</div><h1 style="font:700 24px 'Space Grotesk',Sora,sans-serif;margin:6px 0 0">Conferência de <span style="color:#4ee08a">Pesagem</span></h1></div>
+<div style="background:#3a2e12;color:#f5d78a;border-radius:12px;padding:12px 14px;font-size:12px;line-height:1.5;margin-bottom:18px">🔒 Para desbloquear todas as funções é necessário <b>acesso autorizado</b>. Use o repositório e o token que a equipe usa para sincronizar. Com todos conectados, o app aprende junto.</div>
+<label style="${lb}">👤 SEU NOME</label><input id="lg-nome" autocomplete="off" placeholder="Seu nome" value="${_esc(d.nome || '')}" style="${inp}">
+<label style="${lb}">MODO DE USO PRINCIPAL</label><div style="display:flex;gap:10px;margin:4px 0 14px">${op('conferente', '✏ Conferente', 'Faz as pesagens e envia')}${op('prevencao', '👁 Prevenção', 'Só acompanha e recebe')}</div><input type="hidden" id="lg-funcao" value="${_funcao()}">
+<label style="${lb}">REPOSITÓRIO (usuario/repositorio)</label><input id="lg-repo" autocomplete="off" autocapitalize="off" placeholder="usuario/repositorio" value="${c ? _esc(c.owner + '/' + c.repo) : ''}" style="${inp}">
+<label style="${lb}">TOKEN DE ACESSO</label><input id="lg-token" type="password" autocomplete="off" placeholder="Token do GitHub" style="${inp}">
+<div id="lg-status" style="min-height:18px;font-size:12px;margin:-6px 0 10px"></div>
+<button type="button" id="lg-entrar" onclick="_loginEntrar()" style="width:100%;border:0;border-radius:12px;padding:14px;background:#1a6b3c;color:#fff;font:700 15px Sora,sans-serif;cursor:pointer">🔓 Entrar e liberar tudo</button>
+<button type="button" onclick="_loginBasico()" style="width:100%;margin-top:10px;border:2px solid #2a3b4c;border-radius:12px;padding:12px;background:transparent;color:#a9bccd;font:600 13px Sora,sans-serif;cursor:pointer">Continuar no modo básico (só pesagem)</button>
+<p style="font-size:11px;color:#6f8396;text-align:center;margin:12px 0 0">O token fica só neste aparelho. O modo escolhido vale ao entrar com acesso.</p></div>`;
+    document.body.appendChild(o); _loginModo(_funcao());
+}
+function _loginModo(v) {
+    document.getElementById('lg-funcao').value = v;
+    document.querySelectorAll('#login-v1 .lg-op').forEach(b => { const on = b.dataset.v === v; b.style.borderColor = on ? '#4ee08a' : '#2a3b4c'; b.style.background = on ? '#12301f' : '#16222e'; });
+}
+function _loginGuardarAparelho() {
+    const g = id => document.getElementById(id), nome = g('lg-nome').value.trim(), funcao = g('lg-funcao').value;
+    _lsSet('pesagem_dispositivo', { nome, funcao });
+    const a = g('cfg-disp-nome'); if (a) a.value = nome; const b = g('cfg-disp-funcao'); if (b) b.value = funcao;
+    return { nome, funcao };
+}
+function _loginBasico() {
+    if (!document.getElementById('lg-nome').value.trim()) { const st = document.getElementById('lg-status'); st.style.color = '#ff7b6b'; st.textContent = 'Informe o seu nome.'; return; }
+    _loginGuardarAparelho(); document.getElementById('login-v1').remove(); _aplicarAcesso();
+}
+async function _loginEntrar() {
+    const g = id => document.getElementById(id), st = g('lg-status'), btn = g('lg-entrar');
+    if (!g('lg-nome').value.trim()) { st.style.color = '#ff7b6b'; st.textContent = 'Informe o seu nome.'; return; }
+    const antes = _funcao(), { nome, funcao } = _loginGuardarAparelho();   // salva antes: o teste do token depende do modo (Prevenção usa token só de leitura)
+    st.style.color = '#a9bccd'; st.textContent = 'Verificando acesso…'; btn.disabled = true;
+    try {
+        const err = await _conectarGit(g('lg-repo').value, g('lg-token').value.trim(), false);
+        if (err) { st.style.color = '#ff7b6b'; st.textContent = '⚠ ' + err; btn.disabled = false; return; }
+        st.style.color = '#4ee08a'; st.textContent = '✅ Acesso liberado!';
+        try { state.conferente = nome; const ci = document.getElementById('conferente'); if (ci) ci.value = nome; } catch {}
+        _aplicarAcesso();
+        if (funcao !== antes || funcao === 'prevencao') { toast(funcao === 'prevencao' ? '👁 Acesso liberado. Abrindo no modo Prevenção…' : '✏ Acesso liberado. Abrindo no modo Conferente…', 'success'); setTimeout(() => location.reload(), 700); }
+        else { g('login-v1')?.remove(); toast('🔓 Acesso liberado. Bem-vindo, ' + nome + '!', 'success'); }
+    } catch (e) { st.style.color = '#ff7b6b'; st.textContent = '⚠ ' + (e && e.message || 'Não consegui entrar. Tente de novo.'); btn.disabled = false; }
+}
+document.addEventListener('DOMContentLoaded', () => { if (!_acessoLiberado()) setTimeout(mostrarLogin, 300); });
 function _haTxt(ts) { const m = Math.max(0, Math.round((Date.now() - ts) / 60000)); return m < 1 ? 'agora' : m < 60 ? `há ${m} min` : m < 1440 ? `há ${Math.round(m / 60)} h` : `há ${Math.round(m / 1440)} d`; }
 const _diasAte = iso => Math.round((new Date(iso + 'T00:00:00') - new Date(_dataHoje() + 'T00:00:00')) / 864e5);
 function salvarDispositivo() {
