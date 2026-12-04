@@ -4767,7 +4767,7 @@ async function _aplicarRemoto(path, j) {
     else if (path === 'cadastro/codigos.json') _mesclarCodigos(j);
 }
 async function _puxar(c, R) {
-    const st = _syncSt(), pend = R.tree.filter(([path, sha]) => _ehNosso(path) && st.shas[path] !== sha);
+    const st = _syncSt(), pend = [...R.tree].filter(([path, sha]) => _ehNosso(path) && st.shas[path] !== sha);   // R.tree é um Map (caminho → sha)
     let n = 0; window._syncProg = pend.length > 3 ? { total: pend.length, feito: 0 } : null;
     try {
         for (let i = 0; i < pend.length; i += 6) {   // 6 arquivos por vez; o progresso é guardado a cada lote (se cair, retoma de onde parou)
