@@ -1990,15 +1990,28 @@ function iniciarIDB() {
     });
 }
 
+/* Cópia síncrona (sem fotos) no localStorage: sobrevive mesmo que o sistema encerre o app ao desligar a tela antes de o IndexedDB terminar. */
+let _bkpT = null;
+function _salvarBackupLocal() {
+    clearTimeout(_bkpT);
+    if (!window._bootOk) return;   // durante a abertura a tela ainda está vazia: nunca grava por cima do que será restaurado
+    try {
+        const dados = exportarEstado();
+        localStorage.setItem('pesagem_estado_bkp', JSON.stringify({ t: Date.now(), cid: state.cid || '', data: _semFotos(dados) }));
+        if (state.cid && _temDados()) localStorage.setItem('pesagem_cid_ultimo', state.cid); else localStorage.removeItem('pesagem_cid_ultimo');
+    } catch (e) { console.warn('[bkp]', e.message); }
+}
 function persistir() {
+    if (!window._bootOk) return;
     try { _vivoAgendar(); _histAutoMarcar(); } catch {}
     if (!appConfig.autosave) return;
+    clearTimeout(_bkpT); _bkpT = setTimeout(_salvarBackupLocal, 400);
     const dados = exportarEstado();
     const json  = JSON.stringify(dados);
     if (idb) {
         try {
             const tx = idb.transaction(IDB_STORE, 'readwrite');
-            tx.objectStore(IDB_STORE).put({ id:'estado', data:dados });
+            tx.objectStore(IDB_STORE).put({ id:'estado', data:dados, t:Date.now() });
             tx.oncomplete = () => { try { localStorage.removeItem(LS_KEY); } catch {} };
             tx.onerror    = () => _salvarLocalStorage(json);
             return;
@@ -2011,13 +2024,30 @@ function _salvarLocalStorage(json) {
     try { localStorage.setItem(LS_KEY, json); } catch(e) { console.warn('[LS]', e.message); }
 }
 
+const _estadoTemDados = e => !!(e && Array.isArray(e.produtos) && e.produtos.some(p => (p.nome || '').trim() || (p.pallets || []).some(pl => pl.bto)));
+async function _carregarMelhor() {
+    let a = null, ta = 0;
+    try { a = await carregar(); ta = window._carregadoT || 0; } catch {}
+    let b = null, tb = 0;
+    try { const j = JSON.parse(localStorage.getItem('pesagem_estado_bkp') || 'null'); if (j && j.data && Array.isArray(j.data.produtos)) { b = j.data; tb = j.t || 0; } } catch {}
+    let r = a;
+    if (b && (!a || !Array.isArray(a.produtos) || tb > ta)) { r = b; window._restauradoAlt = true; }   // a cópia é mais nova (o app foi encerrado antes do IndexedDB terminar) ou o IndexedDB veio vazio
+    if (!_estadoTemDados(r)) {   // última rede: a conferência em andamento guardada no histórico
+        try {
+            const cidU = localStorage.getItem('pesagem_cid_ultimo') || (r && r.cid) || '';
+            const rec = cidU ? await _hGet(cidU) : null;
+            if (rec && rec.status !== 'final') { const cab = _cabeca(rec), est = JSON.parse(JSON.stringify(cab.estado)); est.cid = rec.id; est.tk = rec.tk || ''; est.baseRev = cab.h; window._restauradoAlt = true; window._recuperada = true; return est; }
+        } catch {}
+    }
+    return r;
+}
 async function carregar() {
     if (idb) {
         try {
             const r = await new Promise(res => {
                 const tx = idb.transaction(IDB_STORE, 'readonly');
                 const req = tx.objectStore(IDB_STORE).get('estado');
-                req.onsuccess = e => res(e.target.result?.data ?? null);
+                req.onsuccess = e => { window._carregadoT = (e.target.result && e.target.result.t) || 0; res(e.target.result?.data ?? null); };
                 req.onerror   = ()  => res(null);
             });
             if (r) return r;
@@ -2042,7 +2072,7 @@ function importarEstado(raw, opts = {}) {
     state.fornecedor  = raw.fornecedor  || '';
     state.outrosFornecedores = Array.isArray(raw.outrosFornecedores) ? raw.outrosFornecedores.map(x => String(x ?? '')) : [];
     state.dataPesagem = raw.dataPesagem || ''; state.pesoCxPadrao = String(raw.pesoCxPadrao || '');
-    _setCid(raw.cid || (opts.boot && localStorage.getItem('pesagem_cid_atual')) || _gerarCid()); state.tk = raw.tk || ''; state.baseRev = raw.baseRev || '';
+    _setCid((_estadoTemDados(raw) && (raw.cid || (opts.boot && localStorage.getItem('pesagem_cid_atual')))) || _gerarCid());   // tela sem dados nunca herda o código de uma conferência existente state.tk = raw.tk || ''; state.baseRev = raw.baseRev || '';
     state.produtos = raw.produtos.map(p => ({
         ...criarProduto(), ...p,
         validade:      p.validade      || p.pallets?.[0]?.val || '',
@@ -2875,7 +2905,7 @@ function confirmarLimpeza() {
         esconderLoading();
         try {
             if (idb) { idb.close(); idb = null; }
-            try { localStorage.removeItem(LS_KEY); } catch {}
+            try { localStorage.removeItem(LS_KEY); localStorage.removeItem('pesagem_estado_bkp'); localStorage.removeItem('pesagem_cid_ultimo'); } catch {}
             const req = indexedDB.deleteDatabase(IDB_NAME);
             req.onsuccess = () => location.reload();
             req.onerror   = () => location.reload();
@@ -2900,14 +2930,17 @@ window.addEventListener('DOMContentLoaded', async () => {
         const dpEl = document.getElementById('data-pesagem');
         if (dpEl && !dpEl.value) dpEl.value = _dataHoje();
         await iniciarIDB();
-        const salvo = await carregar();
+        const salvo = await _carregarMelhor();
         if (salvo) {
             try { importarEstado(salvo, { boot: true }); mostrarIndicadorSalvo('Banco Restaurado!'); }
             catch(e) { console.warn('Dados corrompidos, iniciando do zero:', e.message); }
         }
         renderizarTudo();
     } catch(e) { console.warn('Erro na inicialização:', e); renderizarTudo(); }
-    finally { clearTimeout(failsafe); esconderLoading(); }
+    finally {
+        clearTimeout(failsafe); esconderLoading(); window._bootOk = true;
+        if (window._restauradoAlt) { try { persistir(); } catch {} if (window._recuperada) toast('♻ Conferência recuperada do histórico.', 'success', 5000); }
+    }
 });
 
 /* ─── UI Auxiliar ─── */
@@ -3482,7 +3515,7 @@ async function abrirHistorico(semSync) {
     let L = []; try { await _migrarHistorico(); L = await _hListaComVivo(); } catch { toast('Histórico indisponível neste navegador.', 'error'); return; }
     const A = _lsGet('pesagem_auditoria', []), sync = !!_syncCfg()?.token;
     let h = `<div style="display:flex;gap:8px;flex-wrap:wrap"><button style="${_BTN}" onclick="histSalvarAgora()">Salvar agora</button>${sync ? `<button style="${_BTN2}" onclick="histAtualizar()">🔄 Atualizar</button>` : ''}<button style="${_BTN2}" onclick="baixarBackupCompleto()">⬇ Backup completo</button><button style="${_BTN2}" onclick="document.getElementById('file-import').click()">⬆ Restaurar</button></div>${sync ? `<p id="hist-status" style="font:500 11px 'DM Mono',monospace;color:#6b7a8d;margin:8px 0 0;line-height:1.6">${_histStatusHtml()}</p>` : ''}<p style="font-size:11px;color:#6b7a8d;margin:8px 0">Cada conferência tem identidade e chave próprias. Salvar de novo cria uma <b>revisão</b>; nada é sobrescrito. Conferência finalizada fica <b>selada</b> 🔒.</p>`;
-    h += L.length ? L.map(x => { const s2 = _selo(x); return `<div style="padding:10px 0;border-bottom:1px solid #dde3ea"><div style="font-size:12px;min-width:0;line-height:1.55"><b>${_esc(x.titulo)}</b> ${x.vivo ? `<span style="font-size:10px;font-weight:800;color:#1a6b3c">🟢 AO VIVO · ${_haSeg(x.vivoUa)}</span>` : `<span style="font-size:10px">${s2.ico} ${s2.txt}</span>`}<br><span style="color:#6b7a8d">${_esc(x.quando)} · ${x.nProd} produto(s)${typeof x.liq === 'number' ? ' · ' + _kg(x.liq) + ' kg' : ''}<br>rev ${x.n} · 🔑 ${_esc((x.tk || '').slice(-4))}${x.disp ? ' · ' + _esc(x.conferente || 'sem conferente') + ' · ' + _esc(x.disp.nome) : ''}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button style="${_BTN}" onclick="verConferencia('${x.id}')">Ver</button>${x.vivo ? '' : `<button style="${_BTN2}" onclick="histAbrir('${x.id}')">${x.status === 'final' ? 'Reabrir' : 'Continuar'}</button>`}<button style="${_BTN2}" onclick="histImprimirLaudo('${x.id}')">🖨 Laudo</button>${x.vivo ? '' : `<button style="${_BTN2}" onclick="histBaixar('${x.id}')">⬇</button><button style="${_BTN2}" onclick="histExcluir('${x.id}')">🗑</button>`}</div></div>`; }).join('') : '<p style="font-size:13px;color:#6b7a8d">Histórico vazio.</p>';
+    h += L.length ? L.map(x => { const s2 = _selo(x); return `<div style="padding:10px 0;border-bottom:1px solid #dde3ea"><div style="font-size:12px;min-width:0;line-height:1.55"><b>${_esc(x.titulo)}</b> ${x.vivo ? `<span style="font-size:10px;font-weight:800;color:#1a6b3c">🟢 AO VIVO · ${_haSeg(x.vivoUa)}</span>` : `<span style="font-size:10px">${s2.ico} ${s2.txt}</span>`}<br><span style="color:#6b7a8d">${_esc(x.quando)} · ${x.nProd} produto(s)${typeof x.liq === 'number' ? ' · ' + _kg(x.liq) + ' kg' : ''}<br>rev ${x.n} · 🔑 ${_esc((x.tk || '').slice(-4))}${x.disp ? ' · ' + _esc(x.conferente || 'sem conferente') + ' · ' + _esc(x.disp.nome) : ''}</span></div><div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button style="${_BTN}" onclick="verConferencia('${x.id}')">Ver</button>${x.vivo ? '' : `<button style="${_BTN2}" onclick="histAbrir('${x.id}')">${x.status === 'final' ? 'Reabrir' : 'Continuar'}</button>`}<button style="${_BTN2}" onclick="histImprimirLaudo('${x.id}')">🖨 Laudo</button>${x.vivo ? `<button style="${_BTN2}" onclick="_vivoRemover('${x.id}')">🗑 Remover do ao vivo</button>` : `<button style="${_BTN2}" onclick="histBaixar('${x.id}')">⬇</button><button style="${_BTN2}" onclick="histExcluir('${x.id}')">🗑</button>`}</div></div>`; }).join('') : '<p style="font-size:13px;color:#6b7a8d">Histórico vazio.</p>';
     if (A.length) h += `<b style="font-size:12px;display:block;margin-top:16px">🔐 Autorizações recentes</b>` + A.slice(0, 10).map(a => `<div style="font:500 11px 'DM Mono',monospace;padding:4px 0;color:#6b7a8d">${_esc(a.quando)} · ${_esc(a.prod)} · pallet ${a.pallet} · ${a.tipo}</div>`).join('');
     _modal('🗂 Histórico de conferências', h);
     const _cb = document.getElementById('modal-v10-body');
@@ -3505,13 +3538,13 @@ async function histAtualizar() {
 function _histStatusHtml() {
     const c = _syncCfg(); if (!c?.token) return '';
     const st = _syncSt(), q = st.last ? new Date(st.last).toLocaleTimeString('pt-BR') : 'ainda não';
-    return `Atualizado às ${q}${_syncBusy ? ' · 🔄 sincronizando…' : _syncErr ? ' · ⚠ ' + _esc(_syncErr) : ''}${_vivoLinhaStatus().replace(/^<br>/, ' · ')}`;
+    return `Atualizado às ${q}${_syncBusy ? ' · 🔄 sincronizando…' + (window._syncProg ? ` ${window._syncProg.feito}/${window._syncProg.total}` : '') : _syncErr ? ' · ⚠ ' + _esc(_syncErr) : ''}${_vivoLinhaStatus().replace(/^<br>/, ' · ')}`;
 }
 async function histSalvarAgora() { const ok = await histSalvar('auto'); toast(ok ? '🗂 ' + (_ultimoSalvar.msg || 'Conferência salva no histórico.') : (ok === false ? 'Nada foi salvo.' : 'Nada para salvar ainda.'), ok ? 'success' : 'info'); abrirHistorico(); }
 async function histAbrir(id) {
     if (_funcao() === 'prevencao') return;
     const x = await _hGet(id); if (!x) return;
-    if (id === state.cid) { toast('Esta conferência já está aberta na tela.', 'info'); _fecharModal(); return; }
+    if (id === state.cid && _temDados()) { toast('Esta conferência já está aberta na tela.', 'info'); _fecharModal(); return; }   // (tela vazia com o mesmo código = restauração que falhou: deixa abrir)
     const outro = x.status === 'andamento' && x.disp && x.disp.id !== _device(), s2 = _seloOk(x, true) ? _selo(x) : { ico: '⚠', txt: 'selo inválido', cls: 'bad' };   // ao abrir, confere TODAS as revisões (na lista, só a última)
     const aviso = (outro ? `ATENÇÃO: está EM ANDAMENTO no aparelho "${x.disp.nome}" (${x.conferente || 'sem conferente'}, atualizada ${_haTxt(x.ua || x.ts)}). Abrir aqui pode gerar conflito. ` : '') + (s2.cls === 'bad' ? 'ATENÇÃO: o selo desta conferência é inválido (alguma revisão foi alterada fora do app). ' : '') + (x.status === 'final' ? `Esta conferência está FINALIZADA (selada, rev ${x.n}). Reabrir cria uma NOVA REVISÃO; a versão selada continua guardada. ` : '');
     mostrarConfirm(aviso + 'Abrir esta conferência? O que está na tela agora é guardado antes (nunca sobrescreve outra conferência).', (outro || s2.cls === 'bad') ? '⚠' : '🗂', async () => {
@@ -3668,7 +3701,7 @@ function _chaveSimilar(obj, k) { if (!k || obj[k] || /\d/.test(k) || k.length < 
 function _gerarCid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 function _setCid(v) { if (state.cid !== v) { state.tk = ''; state.baseRev = ''; } state.cid = v; try { localStorage.setItem('pesagem_cid_atual', v); } catch {} }
 function _cid() {
-    if (!state.cid) { let v = null; try { v = localStorage.getItem('pesagem_cid_atual') || localStorage.getItem('pesagem_sid'); localStorage.removeItem('pesagem_sid'); } catch {} _setCid(v || _gerarCid()); }
+    if (!state.cid) { let v = null, td = false; try { td = _temDados(); } catch {} try { if (td) v = localStorage.getItem('pesagem_cid_atual') || localStorage.getItem('pesagem_sid'); localStorage.removeItem('pesagem_sid'); } catch {} _setCid(v || _gerarCid()); }
     return state.cid;
 }
 const _sid = () => _cid();
@@ -4623,7 +4656,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 /* ══ V18 · AUDITORIA: backup do aprendizado, persistência e gatilhos ══ */
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _aprender(true, true); });
-window.addEventListener('pagehide', () => _aprender(true, true));
+window.addEventListener('pagehide', () => { _aprender(true, true); _salvarBackupLocal(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') _salvarBackupLocal(); });   // ao desligar a tela: grava a cópia de segurança na hora
 document.addEventListener('DOMContentLoaded', () => { try { navigator.storage?.persist?.(); } catch {} });
 
 /* ══ AVISO DE DESVIO (usa a média do próprio sistema, sem IA) ══ */
@@ -4733,12 +4767,17 @@ async function _aplicarRemoto(path, j) {
     else if (path === 'cadastro/codigos.json') _mesclarCodigos(j);
 }
 async function _puxar(c, R) {
-    const st = _syncSt(); let n = 0;
-    for (const [path, sha] of R.tree) {
-        if (!_ehNosso(path) || st.shas[path] === sha) continue;
-        const b = await _gh(`${_repoPath(c)}/git/blobs/${sha}`);
-        await _aplicarRemoto(path, JSON.parse(_b64txt(b.json.content))); st.shas[path] = sha; n++;
-    }
+    const st = _syncSt(), pend = R.tree.filter(([path, sha]) => _ehNosso(path) && st.shas[path] !== sha);
+    let n = 0; window._syncProg = pend.length > 3 ? { total: pend.length, feito: 0 } : null;
+    try {
+        for (let i = 0; i < pend.length; i += 6) {   // 6 arquivos por vez; o progresso é guardado a cada lote (se cair, retoma de onde parou)
+            const lote = pend.slice(i, i + 6);
+            const res = await Promise.all(lote.map(async ([path, sha]) => { const b = await _gh(`${_repoPath(c)}/git/blobs/${sha}`); return [path, sha, JSON.parse(_b64txt(b.json.content))]; }));
+            for (const [path, sha, j] of res) { await _aplicarRemoto(path, j); st.shas[path] = sha; n++; }
+            _lsSet(_SS, st);
+            if (window._syncProg) { window._syncProg.feito = Math.min(pend.length, i + lote.length); _syncUI(); if ((i / 6) % 3 === 2) { try { _vivoMudou(); } catch {} } }   // mostra o que já chegou
+        }
+    } finally { window._syncProg = null; }
     _lsSet(_SS, st); return n;
 }
 async function _arquivosLocais(c) {
@@ -4824,7 +4863,7 @@ function _syncUI() { const el = document.getElementById('sync-status'); if (el) 
 function _syncStatusHtml() {
     const c = _syncCfg(), st = _syncSt(); if (!c) return '';
     const quando = st.last ? new Date(st.last).toLocaleString('pt-BR') : 'ainda não';
-    return `<div style="font:500 12px 'DM Mono',monospace;line-height:1.7"><b style="font-family:Sora">${_esc(c.owner)}/${_esc(c.repo)}</b> · ${_esc(c.branch)}<br>Último envio: ${quando}<br>${_syncBusy ? '🔄 Sincronizando…' : _syncErr ? '⚠ ' + _esc(_syncErr) : '✅ Em dia'}${_vivoLinhaStatus()}</div>`;
+    return `<div style="font:500 12px 'DM Mono',monospace;line-height:1.7"><b style="font-family:Sora">${_esc(c.owner)}/${_esc(c.repo)}</b> · ${_esc(c.branch)}<br>Último envio: ${quando}<br>${_syncBusy ? '🔄 Sincronizando…' + (window._syncProg ? ` baixando ${window._syncProg.feito}/${window._syncProg.total}` : '') : _syncErr ? '⚠ ' + _esc(_syncErr) : '✅ Em dia'}${_vivoLinhaStatus()}</div>`;
 }
 /* Interruptor (toggle) do "Enviar fotos": o estilo global de <input> esticava a caixinha de marcar; aqui ela fica escondida e o visual é um switch. */
 (function () {
@@ -4855,12 +4894,13 @@ async function _conectarGit(raw0, token, fotos) {
     const [owner, repo] = raw.split('/');
     if (!owner || !repo || !token) return 'Preencha repositório e token.';
     const base = (_syncCfg()?.api) || window._syncApi || undefined, tmp = { owner, repo, token, branch: 'main', fotos: !!fotos, api: base };
+    try { localStorage.removeItem(_SS); } catch {}   // login novo = começa do zero
     _lsSet(_SC, tmp);
     try {
         const r = await Promise.race([_gh(_repoPath(tmp)), new Promise((_, rj) => setTimeout(() => rj(new Error('Sem resposta do GitHub. Confira a internet e tente de novo.')), 20000))]);
         if (r.json.private !== true) { localStorage.removeItem(_SC); return 'Este repositório é PÚBLICO. Use um repositório privado.'; }
         if (r.json.permissions && r.json.permissions.push === false && _funcao() !== 'prevencao') { localStorage.removeItem(_SC); return 'O token não tem permissão de escrita (Contents: Read and write).'; }
-        tmp.branch = r.json.default_branch || 'main'; _lsSet(_SC, tmp); _syncAvisou = false;
+        tmp.branch = r.json.default_branch || 'main'; _lsSet(_SC, tmp); _syncAvisou = false; _syncErr = '';
         setTimeout(() => sincronizar(true), 50);   // a 1ª sincronização pode demorar: roda por trás, sem segurar a tela de login
         return '';
     } catch (e) { localStorage.removeItem(_SC); return e.status === 404 ? 'Repositório não encontrado (ou o token não enxerga ele).' : e.auth ? 'Token recusado.' : (e.message || 'Erro de conexão.'); }
@@ -4897,7 +4937,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   e ao finalizar), e todos os aparelhos buscam novidades a cada ~15 s.
    Leitura barata: a lista da pasta é pedida com revalidação (ETag); sem novidade o GitHub responde 304, que não gasta cota. */
 const VIVO_BRANCH = 'ao-vivo', VIVO_DIR = 'aovivo', _VS_KEY = 'pesagem_vivo_estado';
-const _V = () => Object.assign({ intervalo: 3000, debounce: 1500, minEntre: 4000, apagarMs: 60000, intervaloSync: 15000, autoHistMs: 600000, autoCheckMs: 60000, pausaMin: 60000, vencidoMs: 12 * 3600e3 }, window._vivoCfg || {});
+const _V = () => Object.assign({ intervalo: 3000, debounce: 1500, minEntre: 4000, apagarMs: 60000, intervaloSync: 15000, autoHistMs: 600000, autoCheckMs: 60000, pausaMin: 60000, vencidoMs: 8 * 3600e3 }, window._vivoCfg || {});
 const _VS = () => Object.assign({ shas: {}, hash: '', cid: '', apagar: {} }, _lsGet(_VS_KEY, {}));
 const _vivoMut = fn => { const v = _VS(); fn(v); _lsSet(_VS_KEY, v); };
 const _vivoMem = new Map();                                   // cid -> conferência em andamento recebida de OUTRO aparelho
@@ -4943,11 +4983,16 @@ async function _vivoPut(cid, txt, tentativa = 0) {
 }
 async function _vivoEnviar() {
     clearTimeout(_vivoTimerE); _vivoTimerE = null;
-    if (!_vivoPodeEscrever() || !_temDados()) return;
+    if (!_vivoPodeEscrever() || !window._bootOk) return;
+    if (!_temDados()) { if (_VS().cid) _vivoMut(v => { v.apagar[v.cid] = Date.now(); v.hash = ''; }); return; }   // tela vazia: o ao vivo da conferência que estava aqui sai do ar
     if (_vivoEnviando) { _vivoPend = true; return; }
     _vivoEnviando = true;
     try {
         const cid = _cid(), est = exportarEstado(), rec = await _hGet(cid).catch(() => null);
+        if (rec) {   // só abriu para olhar/testar (finalizada, ou de outro aparelho, e sem alteração): NÃO vira "ao vivo"
+            const dg0 = _diagnosticar(rec, est);
+            if (!dg0.mudou && (rec.status === 'final' || (rec.disp && rec.disp.id !== _device()))) { if (_VS().cid === cid) _vivoMut(v => { v.apagar[cid] = Date.now(); v.hash = ''; }); return; }
+        }
         let liq = null; try { liq = _calcEntry(est).reduce((t, { g }) => t + g.totais.liqTotal, 0); } catch {}
         const base = { cid, tk: state.tk || '', n: rec ? (_cabeca(rec).n || 0) : 0, titulo: _tituloFornecedores(state), conferente: (state.conferente || '').trim(), nProd: est.produtos.filter(p => (p.nome || '').trim()).length, liq, estado: _semFotos(est) };
         // o hash ignora o que muda só por salvar/finalizar (tk, nº da revisão): só conteúdo novo regrava o arquivo ao vivo
@@ -5001,7 +5046,7 @@ async function _vivoLer() {
             let p = null; try { p = JSON.parse(_b64txt(b.json.content)); } catch {}
             if (p && p.cid && p.estado && Array.isArray(p.estado.produtos)) { _vivoMem.set(p.cid, Object.assign(p, { arquivo: f.name, sha: f.sha })); mudou = true; }
         }));
-        if (_vivoPodeEscrever()) for (const [cid, v] of _vivoMem) if (Date.now() - v.ua > 24 * 3600e3) _vivoMut(x => { x.apagar[cid] = 0; }); // faxina de abandonadas
+        if (_vivoPodeEscrever()) for (const [cid, v] of _vivoMem) if (Date.now() - v.ua > 12 * 3600e3) _vivoMut(x => { x.apagar[cid] = 0; }); // faxina de abandonadas
         _vivoHeadVisto = head;
         if (mudou) _vivoMudou();
     } finally { _vivoLendo = false; }
@@ -5026,6 +5071,24 @@ async function _vivoCiclo() {
     if (_ghRestante != null) { if (_ghRestante < 150) prox = Math.max(prox, 120000); else if (_ghRestante < 600) prox = Math.max(prox, 30000); } // cota do token acabando: desacelera
     clearTimeout(_vivoTimerL); _vivoTimerL = setTimeout(_vivoCiclo, prox);
 }
+/* Tira uma conferência "fantasma" do ao vivo (quem tem permissão de escrita apaga no servidor, para todos; senão ela some só neste aparelho). */
+function _vivoRemover(cid) {
+    mostrarConfirm('Remover esta conferência do "ao vivo"? Se o aparelho dela ainda estiver conferindo, ela volta a aparecer quando houver nova alteração.', '🗑', async () => {
+        const v = _vivoMem.get(cid);
+        if (v) { const o = _lsGet('pesagem_vivo_ocultos', {}); o[cid] = v.ua; _lsSet('pesagem_vivo_ocultos', o); }
+        let msg = '🗑 Removida do ao vivo neste aparelho.';
+        if (v && _vivoPodeEscrever()) {
+            try {
+                const caminho = `${_repoPath(_syncCfg())}/contents/${VIVO_DIR}/${_vivoNome(cid)}`;
+                const d = await _gh(caminho, { method: 'DELETE', body: { message: 'ao vivo · removido manualmente', sha: v.sha, branch: VIVO_BRANCH }, ok: [404, 409, 422] });
+                if (d.status === 200 || d.status === 404) { _vivoMem.delete(cid); msg = '🗑 Removida do ao vivo para todos os aparelhos.'; }
+                else msg += ' (não consegui apagar no servidor agora; um aparelho com permissão limpa depois)';
+            } catch { msg += ' (sem conexão para apagar no servidor)'; }
+        } else if (v) msg += ' Este aparelho só lê o servidor, então ela some só aqui.';
+        document.getElementById('ver-conf')?.remove();
+        toast(msg, 'success', 5000); _vivoHeadVisto = null; _vivoMudou();
+    }, 'warning');
+}
 function _vivoAgora() { clearTimeout(_vivoTimerL); _vivoTimerL = setTimeout(_vivoCiclo, 50); }
 function _vivoBadge() {
     if (!_syncCfg()?.token || appConfig.vivo === false) return '';
@@ -5041,7 +5104,7 @@ function _recVivo(v, h) {
     const rec = { id: v.cid, cid: v.cid, tk: (h && h.tk) || v.tk || '', criada: (h && h.criada) || v.ua, v: 3, revs: [...(h ? h.revs : []), rev], vivo: true, vivoUa: v.ua };
     return _espelhar(rec) || rec;
 }
-function _vivoValida(v, h) { return v && !(v.disp && v.disp.id === _device()) && Date.now() - v.ua <= _V().vencidoMs && (!h || (h.ua || h.ts || 0) < v.ua); }
+function _vivoValida(v, h) { return v && !(v.disp && v.disp.id === _device()) && Date.now() - v.ua <= _V().vencidoMs && !(_lsGet('pesagem_vivo_ocultos', {})[v.cid] >= v.ua) && (!h || (h.ua || h.ts || 0) < v.ua); }
 async function _hListaComVivo() {
     let L = []; try { L = await _hLista(); } catch {}
     if (!_vivoMem.size) return L;
@@ -5194,7 +5257,13 @@ async function _loginEntrar() {
     try {
         const err = await _conectarGit(g('lg-repo').value, g('lg-token').value.trim(), false);
         if (err) { st.style.color = '#ff7b6b'; st.textContent = '⚠ ' + err; btn.disabled = false; return; }
-        st.style.color = '#4ee08a'; st.textContent = '✅ Acesso liberado!';
+        st.style.color = '#4ee08a'; st.textContent = '✅ Acesso confirmado!';
+        const t0 = Date.now();
+        while (Date.now() - t0 < 60000 && !((_syncSt().completo || 0) >= t0) && !_syncErr) {   // espera o 1º download do histórico, mostrando o andamento (no máximo 60 s)
+            const pg = window._syncProg; st.style.color = '#a9bccd'; st.textContent = pg ? `⬇ Baixando o histórico da equipe… ${pg.feito}/${pg.total}` : '⬇ Sincronizando com a equipe…';
+            await new Promise(r => setTimeout(r, 300));
+        }
+        if (_syncErr) toast('☁ ' + _syncErr, 'warning', 5000);
         try { state.conferente = nome; const ci = document.getElementById('conferente'); if (ci) ci.value = nome; } catch {}
         _aplicarAcesso();
         if (funcao !== antes || funcao === 'prevencao') { toast(funcao === 'prevencao' ? '👁 Acesso liberado. Abrindo no modo Prevenção…' : '✏ Acesso liberado. Abrindo no modo Conferente…', 'success'); setTimeout(() => location.reload(), 700); }
@@ -5246,7 +5315,7 @@ async function prevRender() {
     el.innerHTML = L.length ? L.map(e => {
         let r; try { r = _resumoEntry(e); } catch { r = { liq: e.liq || 0, red: 0, ora: 0, menor: null }; }
         const chips = [r.red ? `<span class="prev-chip bad">🔴 ${r.red} bloqueado(s)</span>` : '', r.ora ? `<span class="prev-chip warn">🟠 ${r.ora} em atenção</span>` : '', (!r.red && !r.ora) ? '<span class="prev-chip ok">🟢 sem alertas</span>' : '', r.menor != null ? `<span class="prev-chip ${r.menor < 0 ? 'bad' : r.menor <= 30 ? 'warn' : ''}">⏳ ${r.menor < 0 ? 'vencido' : r.menor + ' d'}</span>` : ''].join('');
-        return `<div class="prev-card ${e.status === 'andamento' ? 'andamento' : ''}" onclick="verConferencia('${e.id}')"><div class="pc-top"><span class="pc-nome">${_esc(e.titulo)}</span><span class="prev-badge ${e.vivo || e.status !== 'andamento' ? 'final' : 'andamento'}">${e.vivo ? '🟢 AO VIVO' : e.status === 'andamento' ? '🟡 em andamento' : '🟢 finalizada'}</span></div><div class="pc-sub">${_esc(e.conferente || 'sem conferente')} · ${_esc(e.disp?.nome || '—')}<br>rev ${e.n || 1} · ${_selo(e).ico} ${_selo(e).txt} · 🔑 ${_esc((e.tk || '').slice(-4))}<br>${e.nProd} produto(s) · ${_kg(r.liq)} kg · ${e.vivo ? _haSeg(e.ua) : _haTxt(e.ua || e.ts)}</div><div class="prev-chips">${chips}</div></div>`;
+        return `<div class="prev-card ${e.status === 'andamento' ? 'andamento' : ''}" onclick="verConferencia('${e.id}')"><div class="pc-top"><span class="pc-nome">${_esc(e.titulo)}</span><span class="prev-badge ${e.vivo || e.status !== 'andamento' ? 'final' : 'andamento'}">${e.vivo ? '🟢 AO VIVO' : e.status === 'andamento' ? '🟡 em andamento' : '🟢 finalizada'}</span></div><div class="pc-sub">${_esc(e.conferente || 'sem conferente')} · ${_esc(e.disp?.nome || '—')}<br>rev ${e.n || 1} · ${_selo(e).ico} ${_selo(e).txt} · 🔑 ${_esc((e.tk || '').slice(-4))}<br>${e.nProd} produto(s) · ${_kg(r.liq)} kg · ${e.vivo ? _haSeg(e.ua) : _haTxt(e.ua || e.ts)}</div><div class="prev-chips">${chips}</div>${e.vivo ? `<button type="button" style="margin-top:8px;border:1px solid #c9d3dd;background:transparent;border-radius:8px;padding:6px 10px;font:600 11px Sora,sans-serif;color:#6b7a8d" onclick="event.stopPropagation();_vivoRemover('${e.id}')">🗑 Remover do ao vivo</button>` : ''}</div>`;
     }).join('') : '<p style="padding:0 16px;font-size:13px;color:#6b7a8d">Nenhuma conferência ainda. Toque em 🔄 Atualizar.</p>';
 }
 async function prevAtualizar(manual) { if (_syncCfg()?.token) await sincronizar(!!manual, '🔄 Atualizado.', { poll: !manual }); else if (manual) toast('Conecte o GitHub em ☰ › Sincronizar.', 'warning'); _vivoAgora(); prevRender(); }
@@ -5325,7 +5394,7 @@ async function verConferencia(id, revH, modoScan) {
     const o = document.createElement('div'); o.id = 'ver-conf'; o.className = 'vc-full' + (modoScan ? ' vc-scan' : '');
     o.dataset.cid = rec.id; o.dataset.revh = revH || ''; o.dataset.scan = modoScan ? '1' : ''; o.dataset.ua = String(rec.vivoUa || rec.ua || '');
     o.innerHTML = `<div class="vc-bar"><button onclick="document.getElementById('ver-conf').remove()">← Voltar</button><span style="flex:1">${modoScan ? '📷 Conferência' : '👁 Somente leitura'}</span><button onclick="histImprimirLaudo('${rec.id}','${rev.h}')">🖨 Laudo</button></div><div class="vc-body">
-        ${rec.vivo ? `<div class="vc-alerta ok">🟢 AO VIVO — em andamento em outro aparelho, atualizada ${_haSeg(rec.vivoUa)}. Esta tela se atualiza sozinha.</div>` : ''}
+        ${rec.vivo ? `<div class="vc-alerta ok">🟢 AO VIVO — em andamento em outro aparelho, atualizada ${_haSeg(rec.vivoUa)}. Esta tela se atualiza sozinha.<br><button type="button" style="margin-top:6px;border:1px solid currentColor;background:transparent;border-radius:8px;padding:5px 10px;font:600 11px Sora,sans-serif;color:inherit" onclick="_vivoRemover('${rec.id}')">🗑 Remover do ao vivo</button></div>` : ''}
         <div class="vc-id"><div class="vc-forn">${_esc(rec.titulo)}</div><div class="vc-badges"><span class="vc-b ${sel.cls}">${sel.ico} ${sel.txt}</span><span class="vc-b">Rev ${rev.n} de ${head.n}</span><span class="vc-b">🔑 ${_esc((rec.tk || '').slice(-4))}</span></div><div class="vc-sub">Conferente: ${_esc(rev.conferente || '—')} · Aparelho: ${_esc(rev.disp?.nome || '—')}<br>${_esc(rev.quando)} (${_haTxt(rev.ua)}) · Data da pesagem: ${est.dataPesagem ? est.dataPesagem.split('-').reverse().join('/') : '—'}<br>Selo: ${okRev ? '✔ íntegro' : '⚠ INVÁLIDO (alterado fora do app)'} · ${rev.h.slice(0, 10)}${rec.origem ? '<br>Copiada de outra conferência (' + _esc(rec.origem.cid.slice(-4)) + ')' : ''}</div></div>
         ${antiga ? `<div class="vc-alerta warn">Você está vendo a revisão ${rev.n}, que é ANTIGA. <button onclick="verConferencia('${rec.id}')">Ver a mais recente</button></div>` : ''}
         ${rec.conflito ? '<div class="vc-alerta warn">🔀 Há versões divergentes desta conferência (feitas em lugares diferentes). Todas estão guardadas abaixo.</div>' : ''}
