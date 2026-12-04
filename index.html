@@ -1568,6 +1568,7 @@
                 <div class="toggle-switch"><input type="checkbox" id="cfg-vibra" checked onchange="aplicarConfig()"><span class="toggle-track"></span></div>
             </label>
             </div>
+            <button class="btn-drawer-action" style="width:100%;margin-top:10px" onclick="abrirPainelSistema()">🩺 Painel do sistema</button>
             <button class="btn-drawer-action" style="width:100%;margin-top:10px" onclick="verificarAtualizacao()">🔄 Verificar atualização</button>
         </div>
     </div>
@@ -1994,7 +1995,7 @@ function iniciarIDB() {
 let _bkpT = null;
 function _salvarBackupLocal() {
     clearTimeout(_bkpT);
-    if (!window._bootOk) return;   // durante a abertura a tela ainda está vazia: nunca grava por cima do que será restaurado
+    if (!window._bootOk || window._limpando) return;   // durante a abertura a tela ainda está vazia (nunca grava por cima do que será restaurado); durante a limpeza, nada da conferência antiga volta
     try {
         const dados = exportarEstado();
         localStorage.setItem('pesagem_estado_bkp', JSON.stringify({ t: Date.now(), cid: state.cid || '', data: _semFotos(dados) }));
@@ -2002,7 +2003,7 @@ function _salvarBackupLocal() {
     } catch (e) { console.warn('[bkp]', e.message); }
 }
 function persistir() {
-    if (!window._bootOk) return;
+    if (!window._bootOk || window._limpando) return;
     try { _vivoAgendar(); _histAutoMarcar(); } catch {}
     if (!appConfig.autosave) return;
     clearTimeout(_bkpT); _bkpT = setTimeout(_salvarBackupLocal, 400);
@@ -2031,14 +2032,16 @@ async function _carregarMelhor() {
     let b = null, tb = 0;
     try { const j = JSON.parse(localStorage.getItem('pesagem_estado_bkp') || 'null'); if (j && j.data && Array.isArray(j.data.produtos)) { b = j.data; tb = j.t || 0; } } catch {}
     let r = a;
-    if (b && (!a || !Array.isArray(a.produtos) || tb > ta)) { r = b; window._restauradoAlt = true; }   // a cópia é mais nova (o app foi encerrado antes do IndexedDB terminar) ou o IndexedDB veio vazio
+    window._fonteAbertura = 'banco do aparelho';
+    if (b && (!a || !Array.isArray(a.produtos) || tb > ta)) { r = b; window._restauradoAlt = true; window._fonteAbertura = 'cópia de segurança'; }   // a cópia é mais nova (o app foi encerrado antes do IndexedDB terminar) ou o IndexedDB veio vazio
     if (!_estadoTemDados(r)) {   // última rede: a conferência em andamento guardada no histórico
         try {
             const cidU = localStorage.getItem('pesagem_cid_ultimo') || (r && r.cid) || '';
             const rec = cidU ? await _hGet(cidU) : null;
-            if (rec && rec.status !== 'final') { const cab = _cabeca(rec), est = JSON.parse(JSON.stringify(cab.estado)); est.cid = rec.id; est.tk = rec.tk || ''; est.baseRev = cab.h; window._restauradoAlt = true; window._recuperada = true; return est; }
+            if (rec && rec.status !== 'final') { const cab = _cabeca(rec), est = JSON.parse(JSON.stringify(cab.estado)); est.cid = rec.id; est.tk = rec.tk || ''; est.baseRev = cab.h; window._restauradoAlt = true; window._recuperada = true; window._fonteAbertura = 'histórico (recuperada)'; return est; }
         } catch {}
     }
+    if (!r) window._fonteAbertura = 'nada guardado (tela vazia)';
     return r;
 }
 async function carregar() {
@@ -2901,10 +2904,15 @@ function _renderizarBarcodesLaudo() {
 
 function confirmarLimpeza() {
     mostrarConfirm('ATENÇÃO: Isso apagará TODOS os dados. Tem certeza?', '🗑', async () => {
-        _aprender(true); _pausaApr = true; try { await histSalvar('final', { silencioso: true }); } catch {} _novoSid();
+        _aprender(true); _pausaApr = true; try { await histSalvar('final', { silencioso: true }); } catch {}
+        window._limpando = true; clearTimeout(_bkpT);   // daqui em diante NADA grava a conferência antiga (cópia de segurança, autosave, histórico automático, ao vivo)
+        _novoSid();
         esconderLoading();
         try {
-            if (idb) { idb.close(); idb = null; }
+            if (idb) {   // apaga o estado guardado ANTES de fechar o banco (não depende de a exclusão do banco terminar a tempo)
+                try { await new Promise(res => { const tx = idb.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).delete('estado'); tx.oncomplete = res; tx.onerror = res; tx.onabort = res; setTimeout(res, 1500); }); } catch {}
+                idb.close(); idb = null;
+            }
             try { localStorage.removeItem(LS_KEY); localStorage.removeItem('pesagem_estado_bkp'); localStorage.removeItem('pesagem_cid_ultimo'); } catch {}
             const req = indexedDB.deleteDatabase(IDB_NAME);
             req.onsuccess = () => location.reload();
@@ -2939,6 +2947,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch(e) { console.warn('Erro na inicialização:', e); renderizarTudo(); }
     finally {
         clearTimeout(failsafe); esconderLoading(); window._bootOk = true;
+        try { const L0 = JSON.parse(localStorage.getItem('pesagem_diario') || '[]'), ult = L0.length ? L0[L0.length - 1][1] : ''; _diario('abriu', 'fonte: ' + (window._fonteAbertura || 'banco do aparelho') + (ult === 'tela apagou/saiu' ? ' · o app tinha sido encerrado com a tela apagada' : '')); } catch {}
         if (window._restauradoAlt) { try { persistir(); } catch {} if (window._recuperada) toast('♻ Conferência recuperada do histórico.', 'success', 5000); }
     }
 });
@@ -3463,6 +3472,7 @@ const _atualizarIdInfo = async () => {
 let _idTimer = null; const _idInfoDeb = () => { clearTimeout(_idTimer); _idTimer = setTimeout(_atualizarIdInfo, 400); };
 
 async function histSalvar(status = 'final', opt = {}) {
+    if (window._limpando) return false;   // limpando: a conferência antiga já foi finalizada e não pode virar outra
     if (_funcao() === 'prevencao') return false;
     lerFormularioParaState(); if (!_temDados()) return false;
     let rec = await _hGet(_cid());
@@ -4887,7 +4897,7 @@ function abrirSync() {
 }
 function syncFotos(v) { const c = _syncCfg(); c.fotos = !!v; _lsSet(_SC, c); _syncAgendar(1000); }
 function syncAgora() { const c = _syncCfg(); if (c.bloqueado) { c.bloqueado = false; _lsSet(_SC, c); _syncAvisou = false; } sincronizar(true); }
-function syncDesconectar() { mostrarConfirm('Desconectar do GitHub? Seus dados continuam no aparelho e no repositório.', '☁', () => { try { localStorage.removeItem(_SC); localStorage.removeItem(_SS); } catch {} _syncErr = ''; document.getElementById('modal-v10')?.remove(); _aplicarAcesso(); mostrarLogin(); }, 'warning'); }
+function syncDesconectar() { mostrarConfirm('Desconectar do GitHub? Seus dados continuam no aparelho e no repositório.', '☁', () => { try { localStorage.removeItem(_SC); localStorage.removeItem(_SS); } catch {} _syncErr = ''; document.getElementById('modal-v10')?.remove(); _diario('desconectou', ''); _aplicarAcesso(); mostrarLogin(); }, 'warning'); }
 /* Conecta ao repositório. Devolve '' se deu certo, ou o texto do erro. (Usado pelo login e pela janela de sincronização.) */
 async function _conectarGit(raw0, token, fotos) {
     const raw = String(raw0 || '').trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '');
@@ -4983,7 +4993,7 @@ async function _vivoPut(cid, txt, tentativa = 0) {
 }
 async function _vivoEnviar() {
     clearTimeout(_vivoTimerE); _vivoTimerE = null;
-    if (!_vivoPodeEscrever() || !window._bootOk) return;
+    if (!_vivoPodeEscrever() || !window._bootOk || window._limpando) return;
     if (!_temDados()) { if (_VS().cid) _vivoMut(v => { v.apagar[v.cid] = Date.now(); v.hash = ''; }); return; }   // tela vazia: o ao vivo da conferência que estava aqui sai do ar
     if (_vivoEnviando) { _vivoPend = true; return; }
     _vivoEnviando = true;
@@ -5085,6 +5095,7 @@ function _vivoRemover(cid) {
                 else msg += ' (não consegui apagar no servidor agora; um aparelho com permissão limpa depois)';
             } catch { msg += ' (sem conexão para apagar no servidor)'; }
         } else if (v) msg += ' Este aparelho só lê o servidor, então ela some só aqui.';
+        _diario('ao-vivo', 'removeu conferência do ao vivo');
         document.getElementById('ver-conf')?.remove();
         toast(msg, 'success', 5000); _vivoHeadVisto = null; _vivoMudou();
     }, 'warning');
@@ -5194,6 +5205,7 @@ function trocarModo() {
             } catch { /* sem internet: segue; se faltar permissão, a sincronização avisa */ }
         } else { try { await _histAutoAgora(true); } catch {} }   // saindo de Conferente: guarda o que estava em andamento
         try { persistir(); } catch {}
+        _diario('modo', 'trocou para ' + novo);
         _lsSet('pesagem_dispositivo', Object.assign({}, d, { funcao: novo }));
         toast(novo === 'prevencao' ? '👁 Abrindo no modo Prevenção…' : '✏ Abrindo no modo Conferente…', 'success');
         setTimeout(() => location.reload(), 600);
@@ -5211,10 +5223,218 @@ _aplicarAcesso();
     document.head.appendChild(st);
 })();
 /* trava de verdade nas funções (esconder o botão não basta): sem acesso, abre o login */
-['abrirDrawer', 'abrirHistorico', 'salvarEEnviar', 'abrirScannerEAN', 'abrirTelaConferencia', 'abrirSync'].forEach(n => {
+['abrirDrawer', 'abrirHistorico', 'salvarEEnviar', 'abrirScannerEAN', 'abrirTelaConferencia', 'abrirSync', 'abrirPainelSistema'].forEach(n => {
     const f = window[n]; if (typeof f !== 'function') return;
     window[n] = function () { if (_acessoLiberado()) return f.apply(this, arguments); toast('🔒 Acesso autorizado necessário.', 'warning', 3000); mostrarLogin(); };
 });
+/* ══════════ PAINEL DO SISTEMA · diagnóstico do app (nunca mostra nem copia o token) ══════════ */
+const _DIA_KEY = 'pesagem_diario';
+function _diario(tipo, txt) {   // diário de eventos: guarda os últimos 200 (para entender o que aconteceu quando algo falha)
+    try { const L = JSON.parse(localStorage.getItem(_DIA_KEY) || '[]'); L.push([Date.now(), tipo, String(txt || '').slice(0, 160)]); while (L.length > 200) L.shift(); localStorage.setItem(_DIA_KEY, JSON.stringify(L)); } catch {}
+}
+window.addEventListener('error', e => _diario('erro', (e.message || 'erro') + (e.lineno ? ' (linha ' + e.lineno + ')' : '')));
+window.addEventListener('unhandledrejection', e => _diario('erro', 'promessa: ' + String((e.reason && e.reason.message) || e.reason || '').slice(0, 120)));
+document.addEventListener('visibilitychange', () => _diario(document.visibilityState === 'hidden' ? 'tela apagou/saiu' : 'tela voltou', ''));
+(function () {   // registra no diário o que o app faz de importante, sem mudar o comportamento
+    const f1 = window.histSalvar;
+    if (typeof f1 === 'function') window.histSalvar = async function () { const a = Array.from(arguments), r = await f1.apply(this, arguments); try { _diario('salvou', `${a[0] || ''}${a[1] && a[1].auto ? ' (auto)' : a[1] && a[1].silencioso ? ' (silencioso)' : ''} → ${r === false ? 'não salvou (tela vazia, Prevenção ou cancelado)' : 'ok'}`); } catch {} return r; };
+    const f2 = window.sincronizar;
+    if (typeof f2 === 'function') window.sincronizar = async function (manual) {
+        const r = await f2.apply(this, arguments);
+        try {
+            if (_syncErr) { if (_syncErr !== window._ultimoErroSync) { window._ultimoErroSync = _syncErr; _diario('sync-erro', _syncErr); } }
+            else { if (window._ultimoErroSync) _diario('sync-ok', 'voltou ao normal'); window._ultimoErroSync = ''; if (manual) _diario('sync', 'manual ok'); }
+        } catch {}
+        return r;
+    };
+    const f3 = window._vivoErro;
+    if (typeof f3 === 'function') window._vivoErro = function (e) { try { _diario('ao-vivo', (e && e.message) || 'erro'); } catch {} return f3.apply(this, arguments); };
+})();
+
+const _stIco = { ok: '✅', aviso: '⚠️', erro: '❌' };
+async function _coletarPainel() {
+    const S = [], L = (t, l) => S.push({ t, l }), agora = Date.now(), c = _syncCfg(), st = _syncSt(), d = _disp();
+    let versao = '—'; try { const ks = (await caches.keys()).filter(k => /^conferencia-pesagem-v\d+/.test(k)).sort((a, b) => parseInt(b.split('-v')[1]) - parseInt(a.split('-v')[1])); versao = (ks[0] || '—').replace('conferencia-pesagem-', ''); } catch {}
+    const swOk = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller, inst = !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+    L('Aparelho e acesso', [
+        ['Versão do app', versao],
+        ['Modo', `${_funcao() === 'prevencao' ? 'Prevenção' : 'Conferente'} · ${_nomeConferenteLogado() || d.nome || '—'}`],
+        ['ID do aparelho', _device()],
+        ['Internet', navigator.onLine ? 'conectado' : 'SEM INTERNET', navigator.onLine ? 'ok' : 'aviso'],
+        ['App instalado (tela cheia)', inst ? 'sim' : 'não (aberto no navegador)', inst ? 'ok' : 'aviso'],
+        ['Atualização automática do app', swOk ? 'ativa' : 'inativa', swOk ? 'ok' : 'aviso'],
+        ['Repositório', c ? `${c.owner}/${c.repo}` : 'não conectado', c ? 'ok' : 'aviso'],
+        ['Token', c && c.token ? 'configurado (não exibido)' : 'ausente', c && c.token ? 'ok' : 'erro'],
+        ['Consultas restantes no GitHub', _ghRestante == null ? 'ainda não consultado' : String(_ghRestante), _ghRestante != null && _ghRestante < 200 ? 'aviso' : undefined],
+    ]);
+    L('Sincronização', [
+        ['Última sincronização', st.last > 1e9 ? `${new Date(st.last).toLocaleString('pt-BR')} (${_haTxt(st.last)})` : 'nunca', st.last > 1e9 && agora - st.last < 30 * 60e3 ? 'ok' : 'aviso'],
+        ['Download inicial completo', st.completo ? 'sim' : 'ainda não', st.completo ? 'ok' : 'aviso'],
+        ['Erro atual', _syncErr || 'nenhum', _syncErr ? 'erro' : 'ok'],
+        ['Situação', `${_syncBusy ? 'sincronizando agora' : 'ocioso'} · ${(_syncDirty || _syncPend) ? 'há alteração aguardando envio' : 'nada aguardando envio'}`],
+        ['Arquivos conhecidos do servidor', String(Object.keys(st.shas || {}).length)],
+        ['Pausa por limite ou erro', _syncPausaAte > agora ? `até ${new Date(_syncPausaAte).toLocaleTimeString('pt-BR')}` : 'não'],
+    ]);
+    const vivos = [..._vivoMem.values()], parados = vivos.filter(v => agora - v.ua > 2 * 3600e3), VS = _VS();
+    L('Ao vivo', [
+        ['Ligado', _vivoLigado() ? 'sim' : 'não (desligado, sem acesso, em pausa ou tela oculta)', _vivoLigado() ? 'ok' : 'aviso'],
+        ['Última leitura do canal', _vivoSt.ok ? _haSeg(_vivoSt.ok) : 'ainda não', _vivoSt.ok && agora - _vivoSt.ok < 30e3 ? 'ok' : 'aviso'],
+        ['Erro', _vivoSt.erro || 'nenhum', _vivoSt.erro ? 'erro' : 'ok'],
+        ['Conferências no canal', String(vivos.length)],
+        ['Paradas há mais de 2 h (possíveis fantasmas)', parados.length ? parados.map(v => `${(v.estado && v.estado.fornecedor) || String(v.cid).slice(-5)} (${_haTxt(v.ua)})`).join('; ') : 'nenhuma', parados.length ? 'aviso' : 'ok'],
+        ['Remoções pendentes', String(Object.keys(VS.apagar || {}).length)],
+    ]);
+    const rec = state.cid ? await _hGet(state.cid).catch(() => null) : null, tem = _temDados();
+    let bkpT = 0, bkpCid = ''; try { const j = JSON.parse(localStorage.getItem('pesagem_estado_bkp') || 'null'); if (j) { bkpT = j.t || 0; bkpCid = j.cid || ''; } } catch {}
+    let idbT = 0; try { if (idb) idbT = await new Promise(res => { const rq = idb.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get('estado'); rq.onsuccess = e => res((e.target.result && e.target.result.t) || 0); rq.onerror = () => res(0); }); } catch {}
+    L('Conferência na tela', [
+        ['Código', state.cid ? String(state.cid).slice(-6) : '—'],
+        ['Tem dados', tem ? `sim · ${state.produtos.length} item(ns) · ${_tituloFornecedores(state)}` : 'não (tela vazia)'],
+        ['Situação no histórico', rec ? `${rec.status === 'final' ? 'finalizada' : 'em andamento'} · rev ${rec.n} · salva ${_haTxt(rec.ua || rec.ts)}` : (tem ? 'ainda não salva no histórico' : '—'), tem && !rec ? 'aviso' : undefined],
+        ['Cópia de segurança rápida', bkpT ? _haTxt(bkpT) : 'nenhuma', tem && (!bkpT || (bkpCid && bkpCid !== state.cid)) ? 'aviso' : 'ok'],
+        ['Cópia no banco do aparelho', idbT ? _haTxt(idbT) : 'nenhuma', tem && !idbT ? 'aviso' : 'ok'],
+        ['Peso padrão da caixa', state.pesoCxPadrao || '—'],
+    ]);
+    const H = await _hLista().catch(() => []), emAnd = H.filter(r => r.status !== 'final'), velhas = emAnd.filter(r => agora - (r.ua || r.ts || 0) > 24 * 3600e3), diverg = H.filter(r => r.conflito);
+    const mapa = new Map(); H.forEach(r => { const k = `${_kk(r.titulo || '')}|${String(r.quando || '').split(',')[0]}|${r.nProd}|${typeof r.liq === 'number' ? r.liq.toFixed(1) : ''}`; if (!mapa.has(k)) mapa.set(k, []); mapa.get(k).push(r); });
+    const dups = [...mapa.values()].filter(g => g.length > 1);
+    L('Histórico', [
+        ['Conferências guardadas', `${H.length} (${H.length - emAnd.length} finalizadas, ${emAnd.length} em andamento)`],
+        ['Em andamento há mais de 24 h', velhas.length ? velhas.map(r => `${r.titulo} (${_haTxt(r.ua || r.ts)})`).join('; ') : 'nenhuma', velhas.length ? 'aviso' : 'ok'],
+        ['Versões divergentes', diverg.length ? diverg.map(r => r.titulo).join('; ') : 'nenhuma', diverg.length ? 'aviso' : 'ok'],
+        ['Possíveis duplicadas', dups.length ? dups.map(g => `${g[0].titulo} ×${g.length}`).join('; ') : 'nenhuma', dups.length ? 'aviso' : 'ok'],
+    ]);
+    let usado = '—', cota = '—', pct = null, persist = '—';
+    try { const e = await navigator.storage.estimate(); usado = (e.usage / 1048576).toFixed(1) + ' MB'; cota = Math.round(e.quota / 1048576) + ' MB'; pct = e.usage / e.quota; persist = (await navigator.storage.persisted()) ? 'sim' : 'não'; } catch {}
+    let ls = 0; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); ls += k.length + (localStorage.getItem(k) || '').length; } } catch {}
+    L('Armazenamento', [
+        ['Usado / disponível', `${usado} de ${cota}`, pct != null && pct > 0.8 ? 'aviso' : 'ok'],
+        ['Protegido contra limpeza automática', persist, persist === 'sim' ? 'ok' : 'aviso'],
+        ['Dados pequenos (localStorage)', (ls / 1024).toFixed(0) + ' KB'],
+    ]);
+    let log = []; try { log = JSON.parse(localStorage.getItem(_DIA_KEY) || '[]'); } catch {}
+    return { S, log, quando: agora };
+}
+
+/* Verificação automática: testa de verdade cada peça do sistema e diz ✅ / ⚠️ / ❌ */
+async function _verificacoes(onItem) {
+    const R = [], reg = (n, st, det) => { R.push([n, st, det]); if (onItem) onItem(R); };
+    const tempo = (p, ms = 15000) => Promise.race([p, new Promise((_, rj) => setTimeout(() => rj(new Error('sem resposta em ' + ms / 1000 + ' s')), ms))]);
+    const c = _syncCfg(), prev = _funcao() === 'prevencao';
+    try {
+        if (!idb) throw new Error('IndexedDB indisponível (o app usa só o localStorage)');
+        const v = Date.now();
+        await new Promise((res, rej) => { const tx = idb.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).put({ id: 'diag_teste', data: { v } }); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+        const lido = await new Promise(res => { const rq = idb.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get('diag_teste'); rq.onsuccess = e => res(e.target.result); rq.onerror = () => res(null); });
+        await new Promise(res => { const tx = idb.transaction(IDB_STORE, 'readwrite'); tx.objectStore(IDB_STORE).delete('diag_teste'); tx.oncomplete = res; tx.onerror = res; });
+        if (!lido || !lido.data || lido.data.v !== v) throw new Error('gravou mas não leu de volta');
+        reg('Banco do aparelho (gravar e ler)', 'ok', 'funcionando');
+    } catch (e) { reg('Banco do aparelho (gravar e ler)', 'erro', e.message); }
+    try {
+        const t0 = Date.now(); _salvarBackupLocal();
+        const j = JSON.parse(localStorage.getItem('pesagem_estado_bkp') || 'null');
+        if (!j || (j.t || 0) < t0) throw new Error('não gravou');
+        reg('Cópia de segurança (gravar e ler)', 'ok', _temDados() ? 'conferência da tela copiada' : 'tela vazia copiada');
+    } catch (e) { reg('Cópia de segurança (gravar e ler)', 'erro', e.message); }
+    try {
+        if (!_temDados()) reg('Restauração ao reabrir o app', 'ok', 'tela vazia, nada a restaurar');
+        else {
+            const sv = [window._restauradoAlt, window._recuperada, window._fonteAbertura], r = await _carregarMelhor();
+            window._restauradoAlt = sv[0]; window._recuperada = sv[1]; window._fonteAbertura = sv[2];
+            const mesma = _estadoTemDados(r) && (r.cid || state.cid) === state.cid;
+            reg('Restauração ao reabrir o app', mesma ? 'ok' : 'erro', mesma ? 'a conferência da tela seria restaurada' : 'a conferência da tela NÃO seria restaurada ao reabrir');
+        }
+    } catch (e) { reg('Restauração ao reabrir o app', 'erro', e.message); }
+    try {
+        const H = await _hLista(); let ruins = 0, revs = 0;
+        for (let i = 0; i < H.length; i++) { revs += H[i].revs.length; if (!_seloOk(H[i], true)) ruins++; if (i % 5 === 4) await new Promise(r => setTimeout(r)); }
+        reg('Selos do histórico (todas as revisões)', ruins ? 'erro' : 'ok', ruins ? `${ruins} conferência(s) com selo inválido` : `${H.length} conferência(s), ${revs} revisão(ões), todas íntegras`);
+    } catch (e) { reg('Selos do histórico (todas as revisões)', 'erro', e.message); }
+    try {
+        const mk = n => ({ produtos: [{ nome: 'Teste', pallets: Array.from({ length: n }, () => ({ bto: '600,000', pal: '25,000' })) }] });
+        const g1 = _calcEntry(mk(1))[0].g.totais.liqTotal, g2 = _calcEntry(mk(2))[0].g.totais.liqTotal;
+        const ok = Math.abs(g1 - 575) < 0.0005 && Math.abs(g2 - 1150) < 0.0005;
+        reg('Cálculo de referência (600 − 25 = 575 kg)', ok ? 'ok' : 'erro', `1 pallet = ${_kg(g1)} kg · 2 pallets = ${_kg(g2)} kg`);
+    } catch (e) { reg('Cálculo de referência (600 − 25 = 575 kg)', 'erro', e.message); }
+    if (!c || !c.token) { reg('Conexão com o GitHub', 'erro', 'não conectado'); }
+    else if (!navigator.onLine) { reg('Conexão com o GitHub', 'aviso', 'sem internet agora'); }
+    else {
+        try {
+            const t0 = Date.now(), r = await tempo(_gh(_repoPath(c))), ms = Date.now() - t0, push = r.json.permissions && r.json.permissions.push;
+            reg('Conexão e token', r.json.private ? 'ok' : 'erro', `repositório ${r.json.private ? 'privado' : 'PÚBLICO (use um privado)'} · resposta em ${ms} ms`);
+            reg('Permissão de escrita', push || prev ? 'ok' : 'erro', push ? 'pode gravar' : prev ? 'somente leitura (normal na Prevenção)' : 'token SEM permissão de escrita');
+            const R2 = await tempo(_ghEstado(c), 30000), F = await _arquivosLocais(c);
+            const rem = new Map([...R2.tree].filter(([p]) => p.startsWith('conferencias/') && !/_apagadas/.test(p)));
+            const loc = new Map([...F].filter(([p, t]) => p.startsWith('conferencias/') && !_trivial(t)).map(([p, t]) => [p, _blobSha(t)]));
+            let soServ = 0, soAqui = 0, dif = 0; rem.forEach((sha, p) => { if (!loc.has(p)) soServ++; else if (loc.get(p) !== sha) dif++; }); loc.forEach((sha, p) => { if (!rem.has(p)) soAqui++; });
+            reg('Histórico igual ao do servidor', soServ + soAqui + dif === 0 ? 'ok' : 'aviso', `${rem.size} no servidor · ${loc.size} neste aparelho · só no servidor: ${soServ} · só aqui: ${soAqui} · versões diferentes: ${dif}`);
+        } catch (e) { reg('Conexão com o GitHub', 'erro', e.status === 401 ? 'token recusado ou expirado' : (e.message || 'falhou')); }
+        try {
+            _vivoPausaAte = 0; _vivoHeadVisto = null; const t0 = Date.now();
+            await tempo(_vivoLer(), 15000); await new Promise(r => setTimeout(r, 400));
+            const ok = _vivoSt.ok >= t0 - 1500 && !_vivoSt.erro;
+            reg('Canal ao vivo (leitura)', ok ? 'ok' : 'aviso', ok ? `lido agora · ${_vivoMem.size} conferência(s) no canal` : (_vivoSt.semCanal ? 'o canal ainda não foi criado (nasce quando um conferente começa a conferir)' : (_vivoSt.erro || 'não consegui ler (tela oculta, desligado ou em pausa)')));
+        } catch (e) { reg('Canal ao vivo (leitura)', 'erro', e.message); }
+    }
+    const swOk = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
+    reg('Atualização automática do app', swOk ? 'ok' : 'aviso', swOk ? 'ativa' : 'inativa (abra o app instalado ou recarregue)');
+    try { const e = await navigator.storage.estimate(), pc = e.usage / e.quota; reg('Espaço de armazenamento', pc > 0.8 ? 'aviso' : 'ok', `${(pc * 100).toFixed(1)}% usado`); } catch { reg('Espaço de armazenamento', 'aviso', 'o aparelho não informa'); }
+    return R;
+}
+
+function _relatorioTexto(d, v) {
+    const L = [], f = ts => new Date(ts).toLocaleString('pt-BR');
+    L.push('RELATÓRIO DO SISTEMA · Conferência de Pesagem', 'Gerado em ' + f(d.quando), '');
+    if (v) { const n = k => v.itens.filter(i => i[1] === k).length; L.push(`== Verificação (${f(v.quando)}): ✅ ${n('ok')} · ⚠️ ${n('aviso')} · ❌ ${n('erro')} ==`); v.itens.forEach(i => L.push(`${_stIco[i[1]]} ${i[0]}: ${i[2]}`)); L.push(''); }
+    else L.push('(a verificação automática ainda não foi rodada)', '');
+    d.S.forEach(s => { L.push('== ' + s.t + ' =='); s.l.forEach(r => L.push(`${r[2] ? _stIco[r[2]] + ' ' : '- '}${r[0]}: ${r[1]}`)); L.push(''); });
+    L.push('== Diário (últimos 80 eventos) ==');
+    d.log.slice(-80).forEach(e => L.push(`${f(e[0])} [${e[1]}] ${e[2]}`));
+    return L.join('\n');
+}
+async function _copiarTexto(t) {
+    try { await navigator.clipboard.writeText(t); return true; } catch {}
+    try { const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; } catch { return false; }
+}
+async function _renderPainel() {
+    const corpo = document.getElementById('ps-corpo'); if (!corpo) return;
+    const d = await _coletarPainel(), v = window._ultimaVerificacao, card = 'background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.06)';
+    const linha = r => `<div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid #eef2f6;font-size:12px;line-height:1.4"><span style="flex:0 0 40%;color:#6b7a8d">${_esc(r[0])}</span><span style="flex:1;word-break:break-word">${r[2] ? _stIco[r[2]] + ' ' : ''}${_esc(r[1])}</span></div>`;
+    let h = '';
+    if (v) { const n = k => v.itens.filter(i => i[1] === k).length; h += `<div style="${card}"><b style="font-size:13px">Verificação${v.parcial ? ' (em andamento…)' : ''}</b><div style="font-size:12px;margin:4px 0 6px;color:#6b7a8d">${new Date(v.quando).toLocaleString('pt-BR')} · ✅ ${n('ok')} · ⚠️ ${n('aviso')} · ❌ ${n('erro')}</div>${v.itens.map(i => linha([i[0], i[2], i[1]])).join('')}</div>`; }
+    d.S.forEach(s => { h += `<div style="${card}"><b style="font-size:13px">${_esc(s.t)}</b>${s.l.map(linha).join('')}</div>`; });
+    h += `<div style="${card}"><b style="font-size:13px">Diário de eventos</b><div style="font:11px/1.6 'DM Mono',monospace;margin-top:6px;word-break:break-word">${d.log.length ? d.log.slice(-40).reverse().map(e => `<div style="border-bottom:1px solid #eef2f6;padding:3px 0"><span style="color:#6b7a8d">${new Date(e[0]).toLocaleString('pt-BR')}</span> <b>${_esc(e[1])}</b> ${_esc(e[2])}</div>`).join('') : 'Nenhum evento registrado ainda.'}</div></div>`;
+    corpo.innerHTML = h; corpo.dataset.json = '1'; window._painelDados = d;
+}
+async function abrirPainelSistema() {
+    try { fecharDrawer(); } catch {}
+    document.getElementById('painel-sis')?.remove();
+    const o = document.createElement('div'); o.id = 'painel-sis';
+    o.style.cssText = 'position:fixed;inset:0;z-index:5500;background:#eef2f6;color:#1c2b3a;display:flex;flex-direction:column;font-family:Sora,sans-serif';
+    const bt = 'border:0;border-radius:10px;padding:10px 12px;font:700 12px Sora,sans-serif;cursor:pointer';
+    o.innerHTML = `<div style="display:flex;align-items:center;gap:10px;padding:12px 14px;padding-top:max(12px,env(safe-area-inset-top));background:#1c2b3a;color:#fff"><button type="button" id="ps-voltar" style="${bt};background:rgba(255,255,255,.14);color:#fff">← Voltar</button><b style="flex:1;font-size:14px">🩺 Painel do sistema</b></div>
+<div style="display:flex;gap:8px;padding:10px 14px;background:#fff;border-bottom:1px solid #dde3ea"><button type="button" id="ps-rodar" style="${bt};flex:1;background:#1a6b3c;color:#fff">▶ Rodar verificação</button><button type="button" id="ps-copiar" style="${bt};flex:1;background:#e8edf2;color:#1c2b3a">📋 Copiar relatório</button></div>
+<div id="ps-corpo" style="flex:1;overflow:auto;padding:12px 14px 40px;-webkit-overflow-scrolling:touch"><p style="font-size:13px;color:#6b7a8d">Carregando…</p></div>`;
+    document.body.appendChild(o);
+    o.querySelector('#ps-voltar').onclick = () => o.remove();
+    o.querySelector('#ps-rodar').onclick = async function () {
+        const b = this; if (b.disabled) return; b.disabled = true; b.textContent = '⏳ Verificando…';
+        try {
+            const itens = await _verificacoes(parcial => { window._ultimaVerificacao = { itens: parcial.slice(), quando: Date.now(), parcial: true }; });
+            window._ultimaVerificacao = { itens, quando: Date.now() };
+            _diario('verificação', `✅ ${itens.filter(i => i[1] === 'ok').length} · ⚠ ${itens.filter(i => i[1] === 'aviso').length} · ❌ ${itens.filter(i => i[1] === 'erro').length}`);
+        } catch (e) { toast('Falha ao rodar a verificação: ' + e.message, 'error'); }
+        b.disabled = false; b.textContent = '▶ Rodar verificação';
+        await _renderPainel(); document.getElementById('ps-corpo')?.scrollTo(0, 0);
+    };
+    o.querySelector('#ps-copiar').onclick = async function () {
+        const d = await _coletarPainel(), txt = _relatorioTexto(d, window._ultimaVerificacao && !window._ultimaVerificacao.parcial ? window._ultimaVerificacao : null);
+        if (await _copiarTexto(txt)) toast('📋 Relatório copiado. Cole na conversa.', 'success', 4000);
+        else { const corpo = document.getElementById('ps-corpo'); corpo.innerHTML = `<p style="font-size:12px">Não consegui copiar sozinho. Selecione tudo e copie:</p><textarea readonly style="width:100%;height:60vh;font:11px 'DM Mono',monospace" onfocus="this.select()">${_esc(txt)}</textarea>`; }
+    };
+    await _renderPainel();
+}
+
 function mostrarLogin() {
     document.getElementById('login-v1')?.remove();
     const d = _disp(), c = _syncCfg();
@@ -5265,7 +5485,7 @@ async function _loginEntrar() {
         }
         if (_syncErr) toast('☁ ' + _syncErr, 'warning', 5000);
         try { state.conferente = nome; const ci = document.getElementById('conferente'); if (ci) ci.value = nome; } catch {}
-        _aplicarAcesso();
+        _aplicarAcesso(); _diario('login', funcao + ' · ' + nome);
         if (funcao !== antes || funcao === 'prevencao') { toast(funcao === 'prevencao' ? '👁 Acesso liberado. Abrindo no modo Prevenção…' : '✏ Acesso liberado. Abrindo no modo Conferente…', 'success'); setTimeout(() => location.reload(), 700); }
         else { g('login-v1')?.remove(); toast('🔓 Acesso liberado. Bem-vindo, ' + nome + '!', 'success'); }
     } catch (e) { st.style.color = '#ff7b6b'; st.textContent = '⚠ ' + (e && e.message || 'Não consegui entrar. Tente de novo.'); btn.disabled = false; }
