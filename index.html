@@ -1471,6 +1471,7 @@
         </div>
         <div class="drawer-section">
             <span class="drawer-section-title">🧰 Ferramentas</span>
+            <button class="btn-drawer-action" style="width:100%;margin-bottom:10px;background:#1a6b3c;color:#fff;border-color:#1a6b3c" onclick="abrirPesquisa()">🔎 Pesquisar no sistema</button>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                 <button class="btn-drawer-action so-conf" onclick="abrirPainel()">📈 Painel da carga</button>
                 <button class="btn-drawer-action so-conf" onclick="abrirNF()">🧾 Comparar NF</button>
@@ -5223,7 +5224,7 @@ _aplicarAcesso();
     document.head.appendChild(st);
 })();
 /* trava de verdade nas funções (esconder o botão não basta): sem acesso, abre o login */
-['abrirDrawer', 'abrirHistorico', 'salvarEEnviar', 'abrirScannerEAN', 'abrirTelaConferencia', 'abrirSync', 'abrirPainelSistema'].forEach(n => {
+['abrirDrawer', 'abrirHistorico', 'salvarEEnviar', 'abrirScannerEAN', 'abrirTelaConferencia', 'abrirSync', 'abrirPainelSistema', 'abrirPesquisa'].forEach(n => {
     const f = window[n]; if (typeof f !== 'function') return;
     window[n] = function () { if (_acessoLiberado()) return f.apply(this, arguments); toast('🔒 Acesso autorizado necessário.', 'warning', 3000); mostrarLogin(); };
 });
@@ -5433,6 +5434,167 @@ async function abrirPainelSistema() {
         else { const corpo = document.getElementById('ps-corpo'); corpo.innerHTML = `<p style="font-size:12px">Não consegui copiar sozinho. Selecione tudo e copie:</p><textarea readonly style="width:100%;height:60vh;font:11px 'DM Mono',monospace" onfocus="this.select()">${_esc(txt)}</textarea>`; }
     };
     await _renderPainel();
+}
+
+/* ══════════ PESQUISA GERAL · fornecedores, produtos, códigos de barras, conferências e conferentes, com filtros ══════════ */
+window._pq = window._pq || { q: '', tipo: 'tudo', per: 'todos', de: '', ate: '', sit: 'todas', forn: '', prod: '', conf: '', confRot: '', ord: 'recentes', lim: 60, fAb: false };
+const _pqN = s => _kk(String(s == null ? '' : s));
+const _pqData = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : (s || '—');
+const _pqDia = ts => ts ? new Date(ts).toLocaleDateString('sv-SE') : '';
+async function _pqConstruir() {   // lê o histórico (e o ao vivo) uma vez; os cálculos pesados ficam guardados por revisão
+    const L = await _hListaComVivo().catch(() => []), cache = (window._pqCache = window._pqCache || new Map()), A = _apel(), M = _medias().F || {}, confs = [];
+    for (const r of L) {
+        const cab = _cabeca(r), est = cab.estado || {}, ck = r.id + ':' + (cab.h || '') + ':' + (r.vivoUa || '') + ':' + (typeof _ver !== 'undefined' ? _ver : 0);
+        let it = cache.get(ck);
+        if (!it) {
+            let calc = []; try { calc = _calcEntry(est); } catch {}
+            const itens = (est.produtos || []).map((p, i) => {
+                const forn = (_fornDoItem(est, p) || '').trim() || 'Sem fornecedor', nome = (p.nome || '').trim(), fk = _canonFA(A, _kk(forn)), pk = fk + '|' + _canonPA(A, fk, _kk(nome));
+                return { nome: (M[fk] && M[fk].p && M[fk].p[pk.split('|')[1]] && M[fk].p[pk.split('|')[1]].nome) || nome, forn: (M[fk] && M[fk].nome) || forn, fk, pk, ean: _eanDoItem(p) || '', val: p.validade || '', liq: (calc[i] && calc[i].g && calc[i].g.totais && calc[i].g.totais.liqTotal) || 0 };
+            }).filter(x => x.nome || x.ean);
+            it = { id: r.id, chave: String(r.cid || r.id).slice(-6), titulo: r.titulo || _tituloFornecedores(est), status: r.vivo ? 'ao vivo' : (r.status === 'final' ? 'finalizada' : 'em andamento'), conferente: (r.conferente || est.conferente || '').trim(), data: est.dataPesagem || _pqDia(r.ua || r.ts), ts: r.ua || r.ts || 0, liq: r.liq || 0, n: r.n, itens };
+            cache.set(ck, it);
+        }
+        confs.push(it);
+    }
+    window._pqIdx = { confs, quando: Date.now() };
+    return window._pqIdx;
+}
+function _pqCalcular() {
+    const P = window._pq, I = window._pqIdx; if (!I) return null;
+    const toks = _pqN(P.q).split(' ').filter(Boolean), tem = h => toks.every(t => h.includes(t)), hoje = _dataHoje();
+    const dias = n => { const d = new Date(); d.setDate(d.getDate() - n); return d.toLocaleDateString('sv-SE'); };
+    let de = '', ate = '';
+    if (P.per === 'hoje') de = ate = hoje; else if (P.per === '7d') de = dias(6); else if (P.per === '30d') de = dias(29); else if (P.per === 'mes') de = hoje.slice(0, 8) + '01'; else if (P.per === 'custom') { de = P.de; ate = P.ate; }
+    const filtraConf = P.per !== 'todos' || P.sit !== 'todas' || !!P.conf;
+    const okSit = c => P.sit === 'todas' || (P.sit === 'finalizadas' && c.status === 'finalizada') || (P.sit === 'andamento' && c.status !== 'finalizada') || (P.sit === 'vivo' && c.status === 'ao vivo');
+    const C0 = I.confs.filter(c => (!de || (c.data || '') >= de) && (!ate || (c.data || '') <= ate) && okSit(c) && (!P.conf || _pqN(c.conferente) === P.conf) && (!P.forn || c.itens.some(i => i.fk === P.forn)) && (!P.prod || c.itens.some(i => i.pk === P.prod)));
+    const A = _apel(), M = _medias().F || {}, K = _codigos();
+    const aliasF = {}, aliasP = {};
+    Object.keys(A.f || {}).forEach(raw => { const c = _canonFA(A, raw); if (c !== raw) (aliasF[c] = aliasF[c] || []).push(raw); });
+    Object.keys(A.p || {}).forEach(ch => { const [kf, raw] = ch.split('|'), c = _canonPA(A, kf, raw); if (c !== raw) (aliasP[kf + '|' + c] = aliasP[kf + '|' + c] || []).push(raw); });
+    const F = new Map(), PR = new Map(), EA = new Map(), CO = new Map();
+    const getF = (fk, nome) => { let f = F.get(fk); if (!f) F.set(fk, f = { fk, nome, confs: new Set(), prods: new Set(), ult: '', liq: 0, eans: new Set(), cat: false }); return f; };
+    C0.forEach(c => {
+        const d = c.data || '';
+        c.itens.forEach(i => {
+            const f = getF(i.fk, i.forn); f.confs.add(c.id); f.liq += i.liq; if (d > f.ult) f.ult = d; if (i.ean) f.eans.add(i.ean);
+            if (i.nome) { f.prods.add(i.pk); let p = PR.get(i.pk); if (!p) PR.set(i.pk, p = { pk: i.pk, fk: i.fk, nome: i.nome, forn: i.forn, confs: new Set(), ult: '', liq: 0, ean: '', val: '', cat: false }); p.confs.add(c.id); p.liq += i.liq; if (d >= p.ult) { p.ult = d; p.val = i.val || p.val; } if (i.ean) p.ean = i.ean; }
+            if (i.ean) { let e = EA.get(i.ean); if (!e) EA.set(i.ean, e = { ean: i.ean, nome: i.nome, forn: i.forn, fk: i.fk, pk: i.pk, orig: new Set(), confs: new Set(), ult: '', cad: 0 }); e.orig.add('lido em conferência'); e.confs.add(c.id); if (d > e.ult) e.ult = d; if (!e.nome) { e.nome = i.nome; e.pk = i.pk; } }
+        });
+        if (c.conferente) { const k = _pqN(c.conferente); let o = CO.get(k); if (!o) CO.set(k, o = { k, nome: c.conferente, confs: new Set(), ult: '', liq: 0 }); o.confs.add(c.id); o.liq += c.liq; if (c.data > o.ult) o.ult = c.data; }
+    });
+    if (!filtraConf) {   // sem filtro de data/situação/conferente: inclui tudo o que o sistema aprendeu e cadastrou, mesmo sem conferência guardada
+        Object.keys(M).forEach(kf => {
+            const Fo = M[kf]; if (!Fo || (P.forn && kf !== P.forn)) return;
+            Object.keys(Fo.p || {}).forEach(kp => {
+                const Pp = Fo.p[kp], pk = kf + '|' + kp; if (P.prod && pk !== P.prod) return;
+                const f = getF(kf, Fo.nome); f.prods.add(pk); if ((Pp.ult || '') > f.ult) f.ult = Pp.ult;
+                let p = PR.get(pk); if (!p) PR.set(pk, p = { pk, fk: kf, nome: Pp.nome, forn: Fo.nome, confs: new Set(), ult: Pp.ult || '', liq: 0, ean: '', val: '', cat: true }); p.n = Pp.n;
+            });
+        });
+        Object.keys(K).forEach(ch => {
+            const e0 = K[ch]; if (!e0 || !e0.ean) return;
+            const [kf, kp] = ch.split('|'), Fo = M[kf], Pp = Fo && Fo.p && Fo.p[kp], pk = kf + '|' + kp;
+            if ((P.forn && kf !== P.forn) || (P.prod && pk !== P.prod)) return;
+            let e = EA.get(e0.ean); if (!e) EA.set(e0.ean, e = { ean: e0.ean, nome: '', forn: '', fk: kf, pk, orig: new Set(), confs: new Set(), ult: '', cad: 0 });
+            e.orig.add('cadastrado'); e.cad = e0.atualizadoEm || 0; e.nome = Pp ? Pp.nome : kp; e.forn = Fo ? Fo.nome : kf; e.fk = kf; e.pk = pk;
+            const p = PR.get(pk); if (p && !p.ean) p.ean = e0.ean; const f = F.get(kf); if (f) f.eans.add(e0.ean);
+        });
+    }
+    const R = { F: [], PR: [], EA: [], C: [], CO: [] }, sc = (nome) => { const n = _pqN(nome); return toks.length && n.startsWith(toks[0]) ? 2 : toks.length && n.includes(toks[0]) ? 1 : 0; };
+    F.forEach(f => { const hay = _pqN([f.nome, ...(aliasF[f.fk] || []), ...f.eans].join(' ')); if (tem(hay)) R.F.push(Object.assign(f, { sc: sc(f.nome) })); });
+    PR.forEach(p => { const hay = _pqN([p.nome, p.forn, p.ean, ...(aliasP[p.pk] || []), ...(aliasF[p.fk] || [])].join(' ')); if (tem(hay)) R.PR.push(Object.assign(p, { sc: sc(p.nome) })); });
+    EA.forEach(e => { const hay = _pqN([e.ean, e.nome, e.forn].join(' ')); if (tem(hay)) R.EA.push(Object.assign(e, { sc: e.ean.startsWith(toks[0] || '#') ? 2 : sc(e.nome) })); });
+    CO.forEach(o => { if (tem(_pqN(o.nome))) R.CO.push(Object.assign(o, { sc: sc(o.nome) })); });
+    C0.forEach(c => { const hay = _pqN([c.titulo, c.chave, c.conferente, c.data, _pqData(c.data), c.status, ...c.itens.map(i => i.nome + ' ' + i.forn + ' ' + i.ean)].join(' ')); if (tem(hay)) R.C.push(Object.assign({}, c, { sc: c.chave.toLowerCase() === toks[0] ? 3 : sc(c.titulo) })); });
+    const cnt = x => x.confs ? x.confs.size : 0, ts = x => x.ult || '', ord = P.ord;
+    const cmp = (get, nome, cont) => (a, b) => (b.sc || 0) - (a.sc || 0) || (ord === 'az' ? _pqN(nome(a)).localeCompare(_pqN(nome(b))) : ord === 'mais' ? (cont(b) - cont(a)) || (get(b) > get(a) ? 1 : -1) : (get(b) > get(a) ? 1 : get(b) < get(a) ? -1 : 0));
+    R.F.sort(cmp(ts, f => f.nome, cnt)); R.PR.sort(cmp(ts, p => p.nome, cnt)); R.EA.sort(cmp(ts, e => e.ean, cnt)); R.CO.sort(cmp(ts, o => o.nome, cnt));
+    R.C.sort(cmp(c => (c.data || '') + String(c.ts).padStart(15, '0'), c => c.titulo, c => c.itens.length));
+    const nomesF = new Map(), nomesP = new Map(); I.confs.forEach(c => c.itens.forEach(i => { if (!nomesF.has(i.fk)) nomesF.set(i.fk, i.forn); if (i.nome && !nomesP.has(i.pk)) nomesP.set(i.pk, i.nome); }));
+    R.nomeF = fk => (M[fk] && M[fk].nome) || nomesF.get(fk) || fk;
+    R.nomeP = pk => { const [kf, kp] = String(pk).split('|'); return (M[kf] && M[kf].p && M[kf].p[kp] && M[kf].p[kp].nome) || nomesP.get(pk) || kp; };
+    R.fornecedores = [...new Set([...Object.keys(M), ...nomesF.keys()])].map(k => [k, R.nomeF(k)]).sort((a, b) => _pqN(a[1]).localeCompare(_pqN(b[1])));
+    R.conferentes = [...new Map(I.confs.filter(c => c.conferente).map(c => [_pqN(c.conferente), c.conferente]))].sort((a, b) => a[1].localeCompare(b[1]));
+    R.filtraConf = filtraConf; window._pqRes = R; return R;
+}
+function _pqIr(tipo, patch) { Object.assign(window._pq, { q: '' }, patch || {}, { tipo, lim: 60 }); _pqRender(); const c = document.getElementById('pq-corpo'); if (c) c.scrollTop = 0; const i = document.getElementById('pq-q'); if (i) i.value = window._pq.q; }
+function _pqAcao(tp, i, alvo) {
+    const R = window._pqRes, x = R[tp][i]; if (!x) return;
+    if (tp === 'C') return verConferencia(x.id);
+    if (tp === 'F') return _pqIr(alvo === 'prod' ? 'produtos' : alvo === 'cod' ? 'codigos' : 'conferencias', { forn: x.fk, prod: '' });
+    if (tp === 'PR') return _pqIr(alvo === 'cod' ? 'codigos' : 'conferencias', { forn: x.fk, prod: x.pk });
+    if (tp === 'EA') return _pqIr('conferencias', { forn: x.fk, prod: x.pk });
+    if (tp === 'CO') return _pqIr('conferencias', { conf: x.k, confRot: x.nome });
+}
+function _pqSet(campo, v) { const P = window._pq; P[campo] = v; if (campo === 'forn') P.prod = ''; P.lim = 60; _pqRender(); }
+function _pqLimpar() { Object.assign(window._pq, { q: '', per: 'todos', de: '', ate: '', sit: 'todas', forn: '', prod: '', conf: '', confRot: '', lim: 60 }); const i = document.getElementById('pq-q'); if (i) i.value = ''; _pqRender(); }
+function _pqMais() { window._pq.lim += 60; _pqRender(); }
+async function _pqCopiar() {
+    const R = window._pqRes, P = window._pq, tp = { fornecedores: 'F', produtos: 'PR', codigos: 'EA', conferencias: 'C', conferentes: 'CO' }[P.tipo]; if (!tp) { toast('Escolha uma aba (Fornecedores, Produtos…) para copiar a lista.', 'info'); return; }
+    const lin = R[tp].map(x => tp === 'F' ? `${x.nome} · ${x.confs.size} conferência(s) · ${x.prods.size} produto(s) · último ${_pqData(x.ult)}` : tp === 'PR' ? `${x.nome} · ${x.forn} · ${x.confs.size} conferência(s) · último ${_pqData(x.ult)}${x.ean ? ' · código ' + x.ean : ''}` : tp === 'EA' ? `${x.ean} · ${x.nome || '—'} · ${x.forn || '—'}` : tp === 'C' ? `${_pqData(x.data)} · ${x.titulo} · ${x.status} · chave ${x.chave} · ${x.itens.length} item(ns) · ${_kg(x.liq)} kg · ${x.conferente || '—'}` : `${x.nome} · ${x.confs.size} conferência(s) · última ${_pqData(x.ult)}`);
+    toast(await _copiarTexto(lin.join('\n')) ? `📋 ${lin.length} linha(s) copiada(s).` : 'Não consegui copiar.', 'success', 3000);
+}
+function _pqRender() {
+    const corpo = document.getElementById('pq-corpo'); if (!corpo) return;
+    const P = window._pq, R = _pqCalcular(); if (!R) return;
+    const card = 'background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06)';
+    const bt = (txt, js) => `<button type="button" onclick="${js}" style="border:1px solid #c9d3dd;background:#f6f8fa;border-radius:8px;padding:6px 10px;font:600 11px Sora,sans-serif;color:#1c2b3a;cursor:pointer">${txt}</button>`;
+    const sub = t => `<div style="font-size:11.5px;color:#6b7a8d;margin-top:3px;line-height:1.5">${t}</div>`, badge = (t, cor) => `<span style="display:inline-block;border-radius:6px;padding:1px 7px;font:700 10px Sora,sans-serif;background:${cor};color:#fff;margin-left:6px;vertical-align:middle">${_esc(t)}</span>`;
+    const corSt = { finalizada: '#1a6b3c', 'em andamento': '#d98200', 'ao vivo': '#c0392b' };
+    const H = {
+        F: (x, i) => `<div style="${card}"><b>${_esc(x.nome)}</b>${x.cat && !x.confs.size ? badge('só no aprendizado', '#6b7a8d') : ''}${sub(`${x.confs.size} conferência(s) · ${x.prods.size} produto(s) · ${x.eans.size} código(s)${x.liq ? ' · ' + _kg(x.liq) + ' kg' : ''} · último ${_pqData(x.ult)}`)}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${bt('📦 Produtos', `_pqAcao('F',${i},'prod')`)}${bt('🗂 Conferências', `_pqAcao('F',${i},'conf')`)}${bt('🏷 Códigos', `_pqAcao('F',${i},'cod')`)}</div></div>`,
+        PR: (x, i) => `<div style="${card}"><b>${_esc(x.nome)}</b>${sub(`${_esc(x.forn)} · ${x.confs.size} conferência(s)${x.liq ? ' · ' + _kg(x.liq) + ' kg' : ''} · último ${_pqData(x.ult)}${x.val ? ' · validade ' + _esc(_pqData(x.val)) : ''}${x.cat && !x.confs.size ? ' · só no aprendizado' : ''}`)}${x.ean ? `<div style="font:12px 'DM Mono',monospace;margin-top:6px">🏷 ${_esc(x.ean)}</div>` : sub('sem código de barras cadastrado')}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${bt('🗂 Conferências', `_pqAcao('PR',${i},'conf')`)}${x.ean ? bt('🏷 Código', `_pqAcao('PR',${i},'cod')`) : ''}</div></div>`,
+        EA: (x, i) => `<div style="${card}"><div style="font:700 15px 'DM Mono',monospace;letter-spacing:.5px">${_esc(x.ean)}</div>${sub(`${_esc(x.nome || '—')} · ${_esc(x.forn || '—')}`)}${sub([...x.orig].join(' + ') + (x.cad ? ' em ' + new Date(x.cad).toLocaleDateString('pt-BR') : '') + (x.confs.size ? ` · em ${x.confs.size} conferência(s)` : ''))}<div style="margin-top:8px">${bt('🗂 Conferências deste produto', `_pqAcao('EA',${i},'conf')`)}</div></div>`,
+        C: (x, i) => `<div style="${card};cursor:pointer" onclick="_pqAcao('C',${i})"><b>${_esc(x.titulo)}</b>${badge(x.status, corSt[x.status] || '#6b7a8d')}${sub(`${_pqData(x.data)} · ${_esc(x.conferente || 'sem conferente')} · ${x.itens.length} item(ns) · ${_kg(x.liq)} kg · chave <span style="font-family:'DM Mono',monospace">${_esc(x.chave)}</span>`)}${sub(_esc(x.itens.slice(0, 3).map(t => t.nome || t.ean).join(' · ') + (x.itens.length > 3 ? ` · +${x.itens.length - 3}` : '')))}</div>`,
+        CO: (x, i) => `<div style="${card}"><b>${_esc(x.nome)}</b>${sub(`${x.confs.size} conferência(s) · ${_kg(x.liq)} kg · última ${_pqData(x.ult)}`)}<div style="margin-top:8px">${bt('🗂 Conferências', `_pqAcao('CO',${i},'conf')`)}</div></div>`
+    };
+    const TIT = { F: ['Fornecedores', 'fornecedores'], PR: ['Produtos', 'produtos'], EA: ['Códigos de barras', 'codigos'], C: ['Conferências', 'conferencias'], CO: ['Conferentes', 'conferentes'] };
+    const ordem = ['F', 'PR', 'EA', 'C', 'CO'], por = { fornecedores: 'F', produtos: 'PR', codigos: 'EA', conferencias: 'C', conferentes: 'CO' };
+    // abas
+    const chip = (id, rot, n) => `<button type="button" onclick="_pqSet('tipo','${id}')" style="flex:0 0 auto;border:0;border-radius:999px;padding:7px 12px;font:700 12px Sora,sans-serif;cursor:pointer;background:${P.tipo === id ? '#1a6b3c' : '#e2e8ee'};color:${P.tipo === id ? '#fff' : '#1c2b3a'}">${rot}${n == null ? '' : ' ' + n}</button>`;
+    document.getElementById('pq-abas').innerHTML = chip('tudo', 'Tudo') + ordem.map(k => chip(TIT[k][1], TIT[k][0], R[k].length)).join('');
+    // filtros
+    const sel = (campo, ops, val) => `<select onchange="_pqSet('${campo}',this.value)" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #c9d3dd;border-radius:8px;background:#fff;color:#1c2b3a;font:500 12px Sora,sans-serif">${ops.map(o => `<option value="${_esc(o[0])}"${o[0] === val ? ' selected' : ''}>${_esc(o[1])}</option>`).join('')}</select>`;
+    const lab = t => `<div style="font:700 10px Sora,sans-serif;color:#6b7a8d;letter-spacing:.5px;margin:8px 0 3px">${t}</div>`;
+    const ativos = [P.forn && ['Fornecedor: ' + R.nomeF(P.forn), 'forn'], P.prod && ['Produto: ' + R.nomeP(P.prod), 'prod'], P.conf && ['Conferente: ' + (P.confRot || P.conf), 'conf'], P.per !== 'todos' && ['Período: ' + ({ hoje: 'hoje', '7d': '7 dias', '30d': '30 dias', mes: 'este mês', custom: `${_pqData(P.de)} a ${_pqData(P.ate)}` })[P.per], 'per'], P.sit !== 'todas' && ['Situação: ' + ({ finalizadas: 'finalizadas', andamento: 'em andamento', vivo: 'ao vivo' })[P.sit], 'sit']].filter(Boolean);
+    document.getElementById('pq-ativos').innerHTML = ativos.length ? ativos.map(a => `<span style="display:inline-flex;align-items:center;gap:6px;background:#dff3e8;color:#14532d;border-radius:999px;padding:5px 6px 5px 11px;font:600 11px Sora,sans-serif;margin:0 6px 6px 0">${_esc(a[0])}<button type="button" onclick="_pqSet('${a[1]}','${a[1] === 'per' ? 'todos' : a[1] === 'sit' ? 'todas' : ''}')" style="border:0;background:#14532d;color:#fff;border-radius:50%;width:18px;height:18px;line-height:18px;font-size:10px;padding:0;cursor:pointer">✕</button></span>`).join('') + `<button type="button" onclick="_pqLimpar()" style="border:0;background:none;color:#c0392b;font:700 11px Sora,sans-serif;cursor:pointer">limpar tudo</button>` : '';
+    document.getElementById('pq-filtros').innerHTML = P.fAb ? `<div style="${card};margin:0 0 10px"><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div>${lab('PERÍODO')}${sel('per', [['todos', 'Qualquer data'], ['hoje', 'Hoje'], ['7d', 'Últimos 7 dias'], ['30d', 'Últimos 30 dias'], ['mes', 'Este mês'], ['custom', 'Escolher datas…']], P.per)}</div><div>${lab('SITUAÇÃO')}${sel('sit', [['todas', 'Todas'], ['finalizadas', 'Finalizadas'], ['andamento', 'Em andamento'], ['vivo', 'Ao vivo']], P.sit)}</div><div>${lab('FORNECEDOR')}${sel('forn', [['', 'Todos']].concat(R.fornecedores), P.forn)}</div><div>${lab('CONFERENTE')}${sel('conf', [['', 'Todos']].concat(R.conferentes), P.conf)}</div><div style="grid-column:1/3">${lab('ORDENAR')}${sel('ord', [['recentes', 'Mais recentes primeiro'], ['az', 'A → Z'], ['mais', 'Mais conferências primeiro']], P.ord)}</div></div>${P.per === 'custom' ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${[['de', 'DE'], ['ate', 'ATÉ']].map(c => `<div>${lab(c[1])}<input type="date" value="${_esc(P[c[0]])}" onchange="_pqSet('${c[0]}',this.value)" style="width:100%;box-sizing:border-box;padding:8px;border:1px solid #c9d3dd;border-radius:8px;font:500 12px Sora,sans-serif"></div>`).join('')}</div>` : ''}${R.filtraConf ? `<div style="font-size:10.5px;color:#6b7a8d;margin-top:8px">Com filtro de data, situação ou conferente, a busca mostra só o que aparece nas conferências filtradas.</div>` : ''}</div>` : '';
+    document.getElementById('pq-btn-filtros').textContent = (P.fAb ? '▲' : '▼') + ' Filtros' + (ativos.length ? ` (${ativos.length})` : '');
+    // resultados
+    const lista = (k, n) => { const arr = R[k], fatia = arr.slice(0, n); return fatia.map((x, i) => H[k](x, i)).join('') + (arr.length > n ? (n === 5 ? `<button type="button" onclick="_pqSet('tipo','${TIT[k][1]}')" style="width:100%;border:0;background:none;color:#1a6b3c;font:700 12px Sora,sans-serif;padding:6px;cursor:pointer">ver todos (${arr.length}) ›</button>` : `<button type="button" onclick="_pqMais()" style="width:100%;border:1px solid #c9d3dd;background:#fff;border-radius:10px;padding:10px;font:700 12px Sora,sans-serif;cursor:pointer;margin-bottom:10px">mostrar mais (${arr.length - n} restantes)</button>`) : ''); };
+    let h = '';
+    if (P.tipo === 'tudo') {
+        if (!P.q.trim() && !ativos.length) {
+            h += `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">${ordem.map(k => `<button type="button" onclick="_pqSet('tipo','${TIT[k][1]}')" style="${card};margin:0;text-align:left;border:0;cursor:pointer"><div style="font:800 22px Sora,sans-serif;color:#1a6b3c">${R[k].length}</div><div style="font:600 12px Sora,sans-serif;color:#1c2b3a">${TIT[k][0]}</div></button>`).join('')}</div><div style="font:700 11px Sora,sans-serif;color:#6b7a8d;letter-spacing:.5px;margin:4px 0 8px">CONFERÊNCIAS MAIS RECENTES</div>${R.C.slice(0, 5).map((x, i) => H.C(x, i)).join('') || '<p style="font-size:12px;color:#6b7a8d">Nenhuma conferência guardada ainda.</p>'}`;
+        } else {
+            const total = ordem.reduce((a, k) => a + R[k].length, 0);
+            h += total ? ordem.filter(k => R[k].length).map(k => `<div style="font:700 11px Sora,sans-serif;color:#6b7a8d;letter-spacing:.5px;margin:12px 0 8px">${TIT[k][0].toUpperCase()} (${R[k].length})</div>${lista(k, 5)}`).join('') : '<p style="font-size:13px;color:#6b7a8d;text-align:center;margin-top:30px">Nada encontrado. Tente outra palavra ou limpe os filtros.</p>';
+        }
+    } else {
+        const k = por[P.tipo], n = R[k].length;
+        h += `<div style="display:flex;align-items:center;justify-content:space-between;margin:4px 0 10px"><span style="font:700 11px Sora,sans-serif;color:#6b7a8d;letter-spacing:.5px">${TIT[k][0].toUpperCase()} · ${n} RESULTADO(S)</span>${n ? bt('📋 Copiar lista', '_pqCopiar()') : ''}</div>` + (n ? lista(k, P.lim) : '<p style="font-size:13px;color:#6b7a8d;text-align:center;margin-top:30px">Nada encontrado com essa busca e esses filtros.</p>');
+    }
+    document.getElementById('pq-lista').innerHTML = h;
+}
+let _pqT = null;
+function _pqDigitou(v) { clearTimeout(_pqT); _pqT = setTimeout(() => { window._pq.q = v; window._pq.lim = 60; _pqRender(); }, 160); }
+async function abrirPesquisa() {
+    try { fecharDrawer(); } catch {}
+    document.getElementById('pesquisa-sis')?.remove();
+    const o = document.createElement('div'); o.id = 'pesquisa-sis';
+    o.style.cssText = 'position:fixed;inset:0;z-index:5500;background:#eef2f6;color:#1c2b3a;display:flex;flex-direction:column;font-family:Sora,sans-serif';
+    o.innerHTML = `<div style="display:flex;align-items:center;gap:10px;padding:12px 14px;padding-top:max(12px,env(safe-area-inset-top));background:#1c2b3a;color:#fff"><button type="button" onclick="document.getElementById('pesquisa-sis').remove()" style="border:0;border-radius:10px;padding:10px 12px;font:700 12px Sora,sans-serif;cursor:pointer;background:rgba(255,255,255,.14);color:#fff">← Voltar</button><b style="flex:1;font-size:14px">🔎 Pesquisar no sistema</b><button type="button" onclick="_pqAtualizar()" style="border:0;border-radius:10px;padding:10px 12px;font:700 12px Sora,sans-serif;cursor:pointer;background:rgba(255,255,255,.14);color:#fff">🔄</button></div>
+<div style="padding:10px 14px 6px;background:#fff"><input id="pq-q" type="search" inputmode="search" autocomplete="off" placeholder="Pesquisar fornecedor, produto, código…" value="${_esc(window._pq.q)}" oninput="_pqDigitou(this.value)" style="width:100%;box-sizing:border-box;padding:12px;border:2px solid #c9d3dd;border-radius:12px;font:500 14px Sora,sans-serif;background:#fff;color:#1c2b3a"><div id="pq-abas" style="display:flex;gap:6px;overflow-x:auto;padding:10px 0 4px;-webkit-overflow-scrolling:touch"></div><div style="display:flex;align-items:center;gap:10px;padding:2px 0 6px"><button type="button" id="pq-btn-filtros" onclick="window._pq.fAb=!window._pq.fAb;_pqRender()" style="border:1px solid #c9d3dd;background:#f6f8fa;border-radius:8px;padding:6px 10px;font:700 11px Sora,sans-serif;color:#1c2b3a;cursor:pointer">▼ Filtros</button><span id="pq-info" style="font-size:10.5px;color:#6b7a8d"></span></div></div>
+<div id="pq-corpo" style="flex:1;overflow:auto;padding:12px 14px 40px;-webkit-overflow-scrolling:touch"><div id="pq-filtros"></div><div id="pq-ativos" style="margin-bottom:4px"></div><div id="pq-lista"></div></div>`;
+    document.body.appendChild(o);
+    await _pqAtualizar();
+}
+async function _pqAtualizar() {
+    const c = document.getElementById('pq-corpo'); if (!c) return;
+    await _pqConstruir(); const info = document.getElementById('pq-info'); if (info) info.textContent = `${window._pqIdx.confs.length} conferência(s) no sistema · atualizado ${new Date().toLocaleTimeString('pt-BR')}`;
+    _pqRender();
 }
 
 function mostrarLogin() {
