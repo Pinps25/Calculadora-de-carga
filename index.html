@@ -28,7 +28,7 @@
       }).catch(() => {});
       let recarregando = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!recarregando) { recarregando = true; location.reload(); }
+        if (!recarregando) { recarregando = true; try { const L = JSON.parse(localStorage.getItem('pesagem_diario') || '[]'); L.push([Date.now(), 'recarregou', 'nova versão do app instalada']); localStorage.setItem('pesagem_diario', JSON.stringify(L.slice(-200))); } catch {} location.reload(); }
       });
     });
   }
@@ -1579,9 +1579,9 @@
 </div>
 
 <div id="faixa-usuario"></div>
+<div id="aviso-basico"><span class="ab-txt">🔒 <b>Modo básico</b><small>Faça login para liberar todas as funções: histórico, envio, pesquisa e mais.</small></span><button type="button" onclick="mostrarLogin()">Fazer login</button></div>   <!-- fora do cartão: assim fica fixo no topo mesmo rolando a tela -->
 <!-- Main Card -->
 <div class="card">
-    <div id="aviso-basico"><span>🔒 <b>Modo básico.</b> Para desbloquear todas as funções é preciso acesso autorizado.</span><button type="button" onclick="mostrarLogin()">Entrar</button></div>
     <div class="app-header">
         <div class="header-top">
             <button class="btn-hamburger" onclick="abrirDrawer()" aria-label="Menu configurações">
@@ -1883,11 +1883,12 @@ function calcularResultadoPallet(pd) {
     const valido = rBto.valido && rPal.valido && rPcx.valido && rPemb.valido;
     const inputsInvalidos = { bto:!rBto.valido, pal:!rPal.valido, pcx:!rPcx.valido, pemb:!rPemb.valido };
 
-    const taraCx    = rPcx.valor  * qcx;
-    const taraEmb   = rPemb.valor * qemb * qcx;
-    const taraMad   = rPal.valor;
+    const temBruto  = rBto.valor > 0;   // sem peso bruto digitado o pallet ainda não conta: nada de tara nem de líquido negativo
+    const taraCx    = temBruto ? rPcx.valor  * qcx : 0;
+    const taraEmb   = temBruto ? rPemb.valor * qemb * qcx : 0;
+    const taraMad   = temBruto ? rPal.valor : 0;
     const taraTotal = taraMad + taraCx + taraEmb;
-    const liqPallet = rBto.valor - taraTotal;
+    const liqPallet = temBruto ? rBto.valor - taraTotal : 0;
     const percTara  = rBto.valor > 0 ? taraTotal / rBto.valor : 0;
 
     return { bto:rBto.valor, taraMad, taraCx, taraEmb, taraTotal, liqPallet, percTara,
@@ -1932,8 +1933,8 @@ function calcularResultadosGlobais() {
     const aQcx    = Math.max(0, parseInt(av.qcx)  || 0);
     const aQemb   = Math.max(0, parseInt(av.qemb) || 0);
     const aPeso   = parseSeguro(av.peso).valor;
-    const aTaraCx = aQcx  * pcxRef;
-    const aTaraEmb= aQemb * pembRef;
+    const aTaraCx = aPeso > 0 ? aQcx  * pcxRef : 0;     // avulsos sem peso também não descontam tara
+    const aTaraEmb= aPeso > 0 ? aQemb * pembRef : 0;
     liqTotal     += aPeso - aTaraCx - aTaraEmb;
     taraCxTotal  += aTaraCx;
     taraEmbTotal += aTaraEmb;
@@ -1999,7 +2000,8 @@ function _salvarBackupLocal() {
     if (!window._bootOk || window._limpando) return;   // durante a abertura a tela ainda está vazia (nunca grava por cima do que será restaurado); durante a limpeza, nada da conferência antiga volta
     try {
         const dados = exportarEstado();
-        localStorage.setItem('pesagem_estado_bkp', JSON.stringify({ t: Date.now(), cid: state.cid || '', data: _semFotos(dados) }));
+        const c = JSON.parse(JSON.stringify(dados)); (c.produtos || []).forEach(p => (p.pallets || []).forEach(pl => { pl.foto = ''; }));   // sem fotos (peso), mas mantém o resto do estado
+        localStorage.setItem('pesagem_estado_bkp', JSON.stringify({ t: window._ultimoT || Date.now(), cid: state.cid || '', data: c }));   // mesma marca de tempo do banco: empate = o banco ganha
         if (state.cid && _temDados()) localStorage.setItem('pesagem_cid_ultimo', state.cid); else localStorage.removeItem('pesagem_cid_ultimo');
     } catch (e) { console.warn('[bkp]', e.message); }
 }
@@ -2008,12 +2010,12 @@ function persistir() {
     try { _vivoAgendar(); _histAutoMarcar(); } catch {}
     if (!appConfig.autosave) return;
     clearTimeout(_bkpT); _bkpT = setTimeout(_salvarBackupLocal, 400);
-    const dados = exportarEstado();
+    const dados = exportarEstado(); window._ultimoT = Date.now();
     const json  = JSON.stringify(dados);
     if (idb) {
         try {
             const tx = idb.transaction(IDB_STORE, 'readwrite');
-            tx.objectStore(IDB_STORE).put({ id:'estado', data:dados, t:Date.now() });
+            tx.objectStore(IDB_STORE).put({ id:'estado', data:dados, t:window._ultimoT });
             tx.oncomplete = () => { try { localStorage.removeItem(LS_KEY); } catch {} };
             tx.onerror    = () => _salvarLocalStorage(json);
             return;
@@ -2035,6 +2037,10 @@ async function _carregarMelhor() {
     let r = a;
     window._fonteAbertura = 'banco do aparelho';
     if (b && (!a || !Array.isArray(a.produtos) || tb > ta)) { r = b; window._restauradoAlt = true; window._fonteAbertura = 'cópia de segurança'; }   // a cópia é mais nova (o app foi encerrado antes do IndexedDB terminar) ou o IndexedDB veio vazio
+    if (r === b && a && Array.isArray(a.produtos) && (!a.cid || a.cid === b.cid)) {   // a cópia venceu por ser mais nova: devolve as fotos que só o banco guardava
+        try { (b.produtos || []).forEach((p, i) => (p.pallets || []).forEach((pl, j) => { const o = a.produtos[i] && a.produtos[i].pallets && a.produtos[i].pallets[j]; if (o && o.foto && !pl.foto) pl.foto = o.foto; })); } catch {}
+    }
+    window._ultimoT = r === b ? tb : ta;
     if (!_estadoTemDados(r)) {   // última rede: a conferência em andamento guardada no histórico
         try {
             const cidU = localStorage.getItem('pesagem_cid_ultimo') || (r && r.cid) || '';
@@ -2916,10 +2922,10 @@ function confirmarLimpeza() {
             }
             try { localStorage.removeItem(LS_KEY); localStorage.removeItem('pesagem_estado_bkp'); localStorage.removeItem('pesagem_cid_ultimo'); } catch {}
             const req = indexedDB.deleteDatabase(IDB_NAME);
-            req.onsuccess = () => location.reload();
-            req.onerror   = () => location.reload();
-            req.onblocked = () => setTimeout(() => location.reload(), 300);
-        } catch { location.reload(); }
+            req.onsuccess = () => _recarregar('limpar tudo');
+            req.onerror   = () => _recarregar('limpar tudo');
+            req.onblocked = () => setTimeout(() => _recarregar('limpar tudo'), 300);
+        } catch { _recarregar('limpar tudo'); }
     }, 'error');
 }
 
@@ -2948,7 +2954,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     } catch(e) { console.warn('Erro na inicialização:', e); renderizarTudo(); }
     finally {
         clearTimeout(failsafe); esconderLoading(); window._bootOk = true;
-        try { const L0 = JSON.parse(localStorage.getItem('pesagem_diario') || '[]'), ult = L0.length ? L0[L0.length - 1][1] : ''; _diario('abriu', 'fonte: ' + (window._fonteAbertura || 'banco do aparelho') + (ult === 'tela apagou/saiu' ? ' · o app tinha sido encerrado com a tela apagada' : '')); } catch {}
+        try {
+            const L0 = JSON.parse(localStorage.getItem('pesagem_diario') || '[]'); let ini = 0;
+            for (let k = L0.length - 1; k >= 0; k--) if (L0[k][1] === 'abriu') { ini = k + 1; break; }
+            const rec = L0.slice(ini), R = [...rec].reverse().find(e => e[1] === 'recarregou'), T = [...rec].reverse().find(e => e[1] === 'tela apagou/saiu');
+            let nota = '';
+            if (R && (!T || T[0] - R[0] <= 3000)) nota = ' · reinício proposital (' + R[2] + ')';   // o reinício foi pedido pelo próprio app (Limpar, nova versão, troca de modo, login)
+            else if (T) { const gap = Math.round((Date.now() - T[0]) / 1000); nota = gap <= 3 ? ' · recarregado logo ao apagar a tela (reinício rápido)' : ` · o sistema encerrou o app com a tela apagada (reabriu ${gap < 120 ? gap + ' s' : Math.round(gap / 60) + ' min'} depois)`; }
+            _diario('abriu', 'fonte: ' + (window._fonteAbertura || 'banco do aparelho') + nota);
+        } catch {}
         if (window._restauradoAlt) { try { persistir(); } catch {} if (window._recuperada) toast('♻ Conferência recuperada do histórico.', 'success', 5000); }
     }
 });
@@ -3426,7 +3440,8 @@ function _resumoMudancas(a, b) {
 }
 function _diagnosticar(rec, atual) {
     const head = _cabeca(rec), dg = { motivos: [], linhas: _resumoMudancas(head.estado, atual) };
-    dg.mudou = _revHash(rec.id, 0, '', 'x', atual) !== _revHash(rec.id, 0, '', 'x', head.estado);
+    const semDerivados = e => { const c = JSON.parse(JSON.stringify(e)); (c.produtos || []).forEach(p => { p.totalLiq = ''; }); return c; };   // totalLiq é calculado a partir dos pesos: não é mudança do usuário
+    dg.mudou = _revHash(rec.id, 0, '', 'x', semDerivados(atual)) !== _revHash(rec.id, 0, '', 'x', semDerivados(head.estado));
     if (state.tk && rec.tk && state.tk !== rec.tk) { dg.tokenInvalido = true; dg.motivos.push('A chave (token) desta conferência NÃO confere com a do histórico.'); }
     if (dg.mudou) {
         const fa = _kk(head.estado.fornecedor || ''), fb = _kk(atual.fornecedor || '');
@@ -3498,7 +3513,7 @@ async function histSalvar(status = 'final', opt = {}) {
         const dup = await _acharDuplicata(atual);
         if (dup) { const r = await _dialogoDuplicata(dup); if (r === 'cancelar') return false; if (r === 'ver') { verConferencia(dup.id); return false; } }
     }
-    const liq = _totaisProdutos().reduce((a, x) => a + x.liq, 0), cid = state.cid, prev = rec ? _cabeca(rec) : null, n = prev ? prev.n + 1 : 1;
+    const liq = Math.round(_totaisProdutos().reduce((a, x) => a + x.liq, 0) * 1000) / 1000, cid = state.cid, prev = rec ? _cabeca(rec) : null, n = prev ? prev.n + 1 : 1;
     const resumo = prev ? _resumoMudancas(prev.estado, atual) : [];
     const rev = { n, prev: prev?.h || null, status, ua: Date.now(), quando: new Date().toLocaleString('pt-BR'), titulo: _tituloFornecedores(state), conferente: (state.conferente || '').trim(), disp: { id: _device(), nome: _nomeDisp(), funcao: _funcao() }, nProd: state.produtos.filter(p => p.nome || p.pallets.some(pl => pl.bto)).length, liq, estado: atual };
     if (prev && prev.status === 'final' && status !== 'final') rev.reaberta = true;
@@ -5004,7 +5019,7 @@ async function _vivoEnviar() {
             const dg0 = _diagnosticar(rec, est);
             if (!dg0.mudou && (rec.status === 'final' || (rec.disp && rec.disp.id !== _device()))) { if (_VS().cid === cid) _vivoMut(v => { v.apagar[cid] = Date.now(); v.hash = ''; }); return; }
         }
-        let liq = null; try { liq = _calcEntry(est).reduce((t, { g }) => t + g.totais.liqTotal, 0); } catch {}
+        let liq = null; try { liq = Math.round(_calcEntry(est).reduce((t, { g }) => t + g.totais.liqTotal, 0) * 1000) / 1000; } catch {}
         const base = { cid, tk: state.tk || '', n: rec ? (_cabeca(rec).n || 0) : 0, titulo: _tituloFornecedores(state), conferente: (state.conferente || '').trim(), nProd: est.produtos.filter(p => (p.nome || '').trim()).length, liq, estado: _semFotos(est) };
         // o hash ignora o que muda só por salvar/finalizar (tk, nº da revisão): só conteúdo novo regrava o arquivo ao vivo
         const hash = _blobSha(JSON.stringify(Object.assign({}, base, { tk: '', n: 0, estado: Object.assign({}, base.estado, { tk: '' }) }))), VS = _VS();
@@ -5209,18 +5224,23 @@ function trocarModo() {
         _diario('modo', 'trocou para ' + novo);
         _lsSet('pesagem_dispositivo', Object.assign({}, d, { funcao: novo }));
         toast(novo === 'prevencao' ? '👁 Abrindo no modo Prevenção…' : '✏ Abrindo no modo Conferente…', 'success');
-        setTimeout(() => location.reload(), 600);
+        setTimeout(() => _recarregar('troca de modo'), 600);
     }, 'green');
 }
 _aplicarAcesso();
+(function () {   // enquanto houver uma tela cheia aberta (login, painel, pesquisa), a página de trás fica travada
+    const ids = ['login-v1', 'painel-sis', 'pesquisa-sis'], atualizar = () => document.documentElement.classList.toggle('overlay-aberto', ids.some(i => document.getElementById(i)));
+    new MutationObserver(atualizar).observe(document.body, { childList: true }); atualizar();
+})();
 (function () {
     const st = document.createElement('style');
     st.textContent = 'html.modo-basico .btn-hamburger,html.modo-basico #btn-enviar,html.modo-basico #btn-scan-ean,html.modo-basico #btn-imprimir{display:none!important}'
-        + '#aviso-basico{display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#3a2e12;color:#f5d78a;font:500 12px/1.35 Sora,sans-serif}'
+        + '#aviso-basico{display:none;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top));background:#f5a623;color:#2a1c00;font:500 12px/1.35 Sora,sans-serif;position:sticky;top:0;z-index:60;box-shadow:0 2px 8px rgba(0,0,0,.25)}#aviso-basico .ab-txt{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:13px}#aviso-basico small{font:500 11px/1.35 Sora,sans-serif;opacity:.85}'
         + '.recursos-toggle{all:unset;box-sizing:border-box;display:flex;width:100%;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;-webkit-tap-highlight-color:transparent;padding:4px 0 10px}.recursos-toggle .rt-seta{font-size:15px;line-height:1;opacity:.75}#recursos-corpo[hidden]{display:none!important}'
         + 'body.no-pcxp #pcxp-wrap{display:none}'
         + '.fld-login{display:none!important}#faixa-usuario{display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 14px;background:#12301f;color:#9be7b6;font:500 12px Sora,sans-serif;letter-spacing:.3px;user-select:none;-webkit-user-select:none}#faixa-usuario.on{display:flex}#faixa-usuario .fu-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#faixa-usuario .fu-troca{flex:0 0 auto;border:1px solid rgba(155,231,182,.45);border-radius:999px;background:transparent;color:#9be7b6;font:700 11px Sora,sans-serif;padding:5px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent}#faixa-usuario b{color:#e8fff1;font-weight:700}'
-        + 'html.modo-basico #aviso-basico{display:flex}#aviso-basico button{flex:0 0 auto;border:0;border-radius:8px;padding:8px 14px;background:#f5a623;color:#1c1400;font:700 12px Sora,sans-serif;cursor:pointer}';
+        + 'html.modo-basico #aviso-basico{display:flex}#aviso-basico button{flex:0 0 auto;border:0;border-radius:10px;padding:10px 14px;background:#1c2b3a;color:#fff;font:700 12px Sora,sans-serif;cursor:pointer;white-space:nowrap}'
+        + 'html.overlay-aberto,html.overlay-aberto body{overflow:hidden!important;overscroll-behavior:none!important}#login-v1,#painel-sis,#pesquisa-sis{overscroll-behavior:contain}';
     document.head.appendChild(st);
 })();
 /* trava de verdade nas funções (esconder o botão não basta): sem acesso, abre o login */
@@ -5228,8 +5248,42 @@ _aplicarAcesso();
     const f = window[n]; if (typeof f !== 'function') return;
     window[n] = function () { if (_acessoLiberado()) return f.apply(this, arguments); toast('🔒 Acesso autorizado necessário.', 'warning', 3000); mostrarLogin(); };
 });
+/* ══════════ "VOCÊ QUIS DIZER…?" · nome de produto ou fornecedor digitado quase igual a um que o app já conhece ══════════ */
+function _nomeParecido(valor, cands) {
+    const q = _kk(valor || ''); if (q.length < 6) return null;
+    if (cands.some(c => _kk(c.nome) === q)) return null;                       // já é um nome conhecido
+    const ign = _lsGet('pesagem_sug_ignorar', {}); let melhor = null;
+    cands.forEach(c => {
+        const n = _kk(c.nome); if (!n || n === q || n.startsWith(q) || q.startsWith(n) || ign[q + '|' + n]) return;   // quem ainda está digitando (ou nome mais curto/mais longo) não é erro de digitação
+        const d = _lev(q, n), max = q.length <= 8 ? 1 : 2;
+        if (d <= max && (!melhor || d < melhor.d || (d === melhor.d && (c.peso || 0) > (melhor.c.peso || 0)))) melhor = { c, d };
+    });
+    return melhor ? melhor.c.nome : null;
+}
+function _perguntarNome(digitado, sugerido, onSim) {
+    document.getElementById('sug-nome-v1')?.remove();
+    const o = document.createElement('div'); o.id = 'sug-nome-v1';
+    o.style.cssText = 'position:fixed;inset:0;z-index:9600;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;font-family:Sora,sans-serif';
+    const bt = 'width:100%;border:0;border-radius:12px;padding:14px;font:700 14px Sora,sans-serif;cursor:pointer';
+    o.innerHTML = `<div style="background:#fff;color:#1c2b3a;width:100%;max-width:480px;border-radius:18px 18px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));box-shadow:0 -8px 30px rgba(0,0,0,.25)"><div style="font:700 12px Sora,sans-serif;color:#6b7a8d;letter-spacing:.5px">VOCÊ QUIS DIZER…?</div><div style="font:700 18px Sora,sans-serif;margin:8px 0 4px;color:#1a6b3c">${_esc(sugerido)}</div><div style="font-size:12px;color:#6b7a8d;margin-bottom:14px">Você digitou “${_esc(digitado)}”, que ainda não existe no sistema.</div><button type="button" id="sn-sim" style="${bt};background:#1a6b3c;color:#fff">Sim, usar “${_esc(sugerido)}”</button><button type="button" id="sn-nao" style="${bt};background:#e8edf2;color:#1c2b3a;margin-top:8px">Não, manter “${_esc(digitado)}”</button></div>`;
+    document.body.appendChild(o);
+    o.querySelector('#sn-sim').onclick = () => { o.remove(); onSim(); };
+    o.querySelector('#sn-nao').onclick = () => { o.remove(); const ign = _lsGet('pesagem_sug_ignorar', {}); ign[_kk(digitado) + '|' + _kk(sugerido)] = 1; _lsSet('pesagem_sug_ignorar', ign); };   // “não”: não pergunta de novo esse par
+}
+function _verificarNome(id, candidatos) {
+    const el = document.getElementById(id); if (!el || document.getElementById('sug-nome-v1')) return;
+    let sug = null; try { sug = _nomeParecido(el.value, candidatos()); } catch {}
+    if (sug) _perguntarNome(el.value.trim(), sug, () => _escolherSugestao(el, sug));
+}
+document.addEventListener('DOMContentLoaded', () => {
+    const p = document.getElementById('produto'), f = document.getElementById('fornecedor');
+    if (p) p.addEventListener('change', () => setTimeout(() => _verificarNome('produto', _candProdutos), 250));
+    if (f) f.addEventListener('change', () => setTimeout(() => _verificarNome('fornecedor', _candFornecedores), 250));
+});
+
 /* ══════════ PAINEL DO SISTEMA · diagnóstico do app (nunca mostra nem copia o token) ══════════ */
 const _DIA_KEY = 'pesagem_diario';
+function _recarregar(motivo) { try { _diario('recarregou', motivo); } catch {} location.reload(); }
 function _diario(tipo, txt) {   // diário de eventos: guarda os últimos 200 (para entender o que aconteceu quando algo falha)
     try { const L = JSON.parse(localStorage.getItem(_DIA_KEY) || '[]'); L.push([Date.now(), tipo, String(txt || '').slice(0, 160)]); while (L.length > 200) L.shift(); localStorage.setItem(_DIA_KEY, JSON.stringify(L)); } catch {}
 }
@@ -5366,7 +5420,7 @@ async function _verificacoes(onItem) {
             reg('Permissão de escrita', push || prev ? 'ok' : 'erro', push ? 'pode gravar' : prev ? 'somente leitura (normal na Prevenção)' : 'token SEM permissão de escrita');
             const R2 = await tempo(_ghEstado(c), 30000), F = await _arquivosLocais(c);
             const rem = new Map([...R2.tree].filter(([p]) => p.startsWith('conferencias/') && !/_apagadas/.test(p)));
-            const loc = new Map([...F].filter(([p, t]) => p.startsWith('conferencias/') && !_trivial(t)).map(([p, t]) => [p, _blobSha(t)]));
+            const loc = new Map([...F].filter(([p, t]) => p.startsWith('conferencias/') && !/_apagadas/.test(p) && !_trivial(t)).map(([p, t]) => [p, _blobSha(t)]));
             let soServ = 0, soAqui = 0, dif = 0; rem.forEach((sha, p) => { if (!loc.has(p)) soServ++; else if (loc.get(p) !== sha) dif++; }); loc.forEach((sha, p) => { if (!rem.has(p)) soAqui++; });
             reg('Histórico igual ao do servidor', soServ + soAqui + dif === 0 ? 'ok' : 'aviso', `${rem.size} no servidor · ${loc.size} neste aparelho · só no servidor: ${soServ} · só aqui: ${soAqui} · versões diferentes: ${dif}`);
         } catch (e) { reg('Conexão com o GitHub', 'erro', e.status === 401 ? 'token recusado ou expirado' : (e.message || 'falhou')); }
@@ -5601,11 +5655,11 @@ function mostrarLogin() {
     document.getElementById('login-v1')?.remove();
     const d = _disp(), c = _syncCfg();
     const o = document.createElement('div'); o.id = 'login-v1';
-    o.style.cssText = 'position:fixed;inset:0;z-index:6000;background:#0f1720;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;font-family:Sora,sans-serif;color:#e8eef3';
+    o.style.cssText = 'position:fixed;inset:0;z-index:6000;background:linear-gradient(180deg,#0b121a 0%,#0f1720 55%,#122030 100%);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;display:flex;padding:20px 16px;padding-top:max(20px,env(safe-area-inset-top));padding-bottom:max(20px,env(safe-area-inset-bottom));box-sizing:border-box;font-family:Sora,sans-serif;color:#e8eef3';
     const inp = 'width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:2px solid #2a3b4c;background:#16222e;color:#e8eef3;font:500 15px Sora,sans-serif;margin:4px 0 14px';
     const lb = 'font:700 11px Sora,sans-serif;color:#a9bccd;letter-spacing:.6px';
     const op = (v, t, sub) => `<button type="button" class="lg-op" data-v="${v}" onclick="_loginModo('${v}')" style="flex:1;text-align:left;border-radius:12px;padding:12px;border:2px solid #2a3b4c;background:#16222e;color:#e8eef3;font:700 14px Sora,sans-serif;cursor:pointer">${t}<small style="display:block;font:500 11px Sora,sans-serif;color:#a9bccd;margin-top:3px">${sub}</small></button>`;
-    o.innerHTML = `<div style="width:100%;max-width:440px"><div style="text-align:center;margin:8px 0 18px"><div style="font-size:34px">🔐</div><h1 style="font:700 24px 'Space Grotesk',Sora,sans-serif;margin:6px 0 0">Conferência de <span style="color:#4ee08a">Pesagem</span></h1></div>
+    o.innerHTML = `<div style="width:100%;max-width:440px;margin:auto"><div style="text-align:center;margin:8px 0 18px"><div style="font-size:34px">🔐</div><h1 style="font:700 24px 'Space Grotesk',Sora,sans-serif;margin:6px 0 0">Conferência de <span style="color:#4ee08a">Pesagem</span></h1></div>
 <div style="background:#3a2e12;color:#f5d78a;border-radius:12px;padding:12px 14px;font-size:12px;line-height:1.5;margin-bottom:18px">🔒 Para desbloquear todas as funções é necessário <b>acesso autorizado</b>. Use o repositório e o token que a equipe usa para sincronizar. Com todos conectados, o app aprende junto.</div>
 <label style="${lb}">👤 SEU NOME</label><input id="lg-nome" autocomplete="off" placeholder="Seu nome" value="${_esc(d.nome || '')}" style="${inp}">
 <label style="${lb}">MODO DE USO PRINCIPAL</label><div style="display:flex;gap:10px;margin:4px 0 14px">${op('conferente', '✏ Conferente', 'Faz as pesagens e envia')}${op('prevencao', '👁 Prevenção', 'Só acompanha e recebe')}</div><input type="hidden" id="lg-funcao" value="${_funcao()}">
@@ -5613,9 +5667,11 @@ function mostrarLogin() {
 <label style="${lb}">TOKEN DE ACESSO</label><input id="lg-token" type="password" autocomplete="off" placeholder="Token do GitHub" style="${inp}">
 <div id="lg-status" style="min-height:18px;font-size:12px;margin:-6px 0 10px"></div>
 <button type="button" id="lg-entrar" onclick="_loginEntrar()" style="width:100%;border:0;border-radius:12px;padding:14px;background:#1a6b3c;color:#fff;font:700 15px Sora,sans-serif;cursor:pointer">🔓 Entrar e liberar tudo</button>
-<button type="button" onclick="_loginBasico()" style="width:100%;margin-top:10px;border:2px solid #2a3b4c;border-radius:12px;padding:12px;background:transparent;color:#a9bccd;font:600 13px Sora,sans-serif;cursor:pointer">Continuar no modo básico (só pesagem)</button>
+<button type="button" onclick="_loginBasico()" style="width:100%;margin-top:10px;border:2px solid #2a3b4c;border-radius:12px;padding:12px;background:transparent;color:#a9bccd;font:600 13px Sora,sans-serif;cursor:pointer">Voltar para a pesagem básica</button>
 <p style="font-size:11px;color:#6f8396;text-align:center;margin:12px 0 0">O token fica só neste aparelho. O modo escolhido vale ao entrar com acesso.</p></div>`;
     document.body.appendChild(o); _loginModo(_funcao());
+    const fit = () => { if (!document.body.contains(o)) { window.removeEventListener('resize', fit); return; } o.style.overflowY = o.scrollHeight <= o.clientHeight + 1 ? 'hidden' : 'auto'; };   // cabe na tela: nada de rolar nem balançar; teclado aberto: rola
+    fit(); window.addEventListener('resize', fit); setTimeout(fit, 120);
 }
 function _loginModo(v) {
     document.getElementById('lg-funcao').value = v;
@@ -5627,9 +5683,9 @@ function _loginGuardarAparelho() {
     const a = g('cfg-disp-nome'); if (a) a.value = nome; const b = g('cfg-disp-funcao'); if (b) b.value = funcao;
     return { nome, funcao };
 }
-function _loginBasico() {
-    if (!document.getElementById('lg-nome').value.trim()) { const st = document.getElementById('lg-status'); st.style.color = '#ff7b6b'; st.textContent = 'Informe o seu nome.'; return; }
-    _loginGuardarAparelho(); document.getElementById('login-v1').remove(); _aplicarAcesso();
+function _loginBasico() {   // sem exigir nome: a pesagem básica é livre
+    if (document.getElementById('lg-nome').value.trim()) _loginGuardarAparelho();
+    document.getElementById('login-v1').remove(); _aplicarAcesso();
 }
 async function _loginEntrar() {
     const g = id => document.getElementById(id), st = g('lg-status'), btn = g('lg-entrar');
@@ -5648,17 +5704,16 @@ async function _loginEntrar() {
         if (_syncErr) toast('☁ ' + _syncErr, 'warning', 5000);
         try { state.conferente = nome; const ci = document.getElementById('conferente'); if (ci) ci.value = nome; } catch {}
         _aplicarAcesso(); _diario('login', funcao + ' · ' + nome);
-        if (funcao !== antes || funcao === 'prevencao') { toast(funcao === 'prevencao' ? '👁 Acesso liberado. Abrindo no modo Prevenção…' : '✏ Acesso liberado. Abrindo no modo Conferente…', 'success'); setTimeout(() => location.reload(), 700); }
+        if (funcao !== antes || funcao === 'prevencao') { toast(funcao === 'prevencao' ? '👁 Acesso liberado. Abrindo no modo Prevenção…' : '✏ Acesso liberado. Abrindo no modo Conferente…', 'success'); setTimeout(() => _recarregar('login'), 700); }
         else { g('login-v1')?.remove(); toast('🔓 Acesso liberado. Bem-vindo, ' + nome + '!', 'success'); }
     } catch (e) { st.style.color = '#ff7b6b'; st.textContent = '⚠ ' + (e && e.message || 'Não consegui entrar. Tente de novo.'); btn.disabled = false; }
 }
-document.addEventListener('DOMContentLoaded', () => { if (!_acessoLiberado()) setTimeout(mostrarLogin, 300); });
 function _haTxt(ts) { const m = Math.max(0, Math.round((Date.now() - ts) / 60000)); return m < 1 ? 'agora' : m < 60 ? `há ${m} min` : m < 1440 ? `há ${Math.round(m / 60)} h` : `há ${Math.round(m / 1440)} d`; }
 const _diasAte = iso => Math.round((new Date(iso + 'T00:00:00') - new Date(_dataHoje() + 'T00:00:00')) / 864e5);
 function salvarDispositivo() {
     const antes = _funcao(), d = { nome: document.getElementById('cfg-disp-nome').value.trim(), funcao: document.getElementById('cfg-disp-funcao').value };
     _lsSet('pesagem_dispositivo', d);
-    if (d.funcao !== antes) { toast(d.funcao === 'prevencao' ? '👁 Modo Prevenção ativado. Reiniciando…' : '✏ Modo Conferente ativado. Reiniciando…', 'success'); setTimeout(() => location.reload(), 800); }
+    if (d.funcao !== antes) { toast(d.funcao === 'prevencao' ? '👁 Modo Prevenção ativado. Reiniciando…' : '✏ Modo Conferente ativado. Reiniciando…', 'success'); setTimeout(() => _recarregar('troca de modo'), 800); }
     else toast('📱 Aparelho salvo.', 'success');
 }
 async function salvarEEnviar() {
