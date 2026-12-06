@@ -1997,13 +1997,14 @@ function iniciarIDB() {
 let _bkpT = null;
 function _salvarBackupLocal() {
     clearTimeout(_bkpT);
-    if (!window._bootOk || window._limpando) return;   // durante a abertura a tela ainda está vazia (nunca grava por cima do que será restaurado); durante a limpeza, nada da conferência antiga volta
+    if (!window._bootOk || window._limpando) return false;   // durante a abertura a tela ainda está vazia (nunca grava por cima do que será restaurado); durante a limpeza, nada da conferência antiga volta
     try {
         const dados = exportarEstado();
         const c = JSON.parse(JSON.stringify(dados)); (c.produtos || []).forEach(p => (p.pallets || []).forEach(pl => { pl.foto = ''; }));   // sem fotos (peso), mas mantém o resto do estado
         localStorage.setItem('pesagem_estado_bkp', JSON.stringify({ t: window._ultimoT || Date.now(), cid: state.cid || '', data: c }));   // mesma marca de tempo do banco: empate = o banco ganha
         if (state.cid && _temDados()) localStorage.setItem('pesagem_cid_ultimo', state.cid); else localStorage.removeItem('pesagem_cid_ultimo');
-    } catch (e) { console.warn('[bkp]', e.message); }
+        return true;
+    } catch (e) { console.warn('[bkp]', e.message); return false; }
 }
 function persistir() {
     if (!window._bootOk || window._limpando) return;
@@ -2049,6 +2050,7 @@ async function _carregarMelhor() {
         } catch {}
     }
     if (!r) window._fonteAbertura = 'nada guardado (tela vazia)';
+    else if (!_estadoTemDados(r) && !window._recuperada) window._fonteAbertura = 'tela vazia (nenhuma conferência em andamento)';
     return r;
 }
 async function carregar() {
@@ -5386,9 +5388,9 @@ async function _verificacoes(onItem) {
         reg('Banco do aparelho (gravar e ler)', 'ok', 'funcionando');
     } catch (e) { reg('Banco do aparelho (gravar e ler)', 'erro', e.message); }
     try {
-        const t0 = Date.now(); _salvarBackupLocal();
+        const gravou = _salvarBackupLocal();
         const j = JSON.parse(localStorage.getItem('pesagem_estado_bkp') || 'null');
-        if (!j || (j.t || 0) < t0) throw new Error('não gravou');
+        if (!gravou || !j || !j.data || !Array.isArray(j.data.produtos) || (j.cid || '') !== (state.cid || '')) throw new Error('não gravou');
         reg('Cópia de segurança (gravar e ler)', 'ok', _temDados() ? 'conferência da tela copiada' : 'tela vazia copiada');
     } catch (e) { reg('Cópia de segurança (gravar e ler)', 'erro', e.message); }
     try {
