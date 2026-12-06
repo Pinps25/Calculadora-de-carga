@@ -1,8 +1,8 @@
-const CACHE_NAME = 'conferencia-pesagem-v44';
+const CACHE_NAME = 'conferencia-pesagem-v46';
 const ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)));
+  e.waitUntil(caches.open(CACHE_NAME).then(async c => { await c.addAll(ASSETS); try { await c.add('./JsBarcode.all.min.js'); } catch {} }));   // a biblioteca de código de barras vai para o cache offline (se faltar o arquivo, a instalação não quebra)
 });
 
 self.addEventListener('activate', e => {

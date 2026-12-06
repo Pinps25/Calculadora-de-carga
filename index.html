@@ -10,7 +10,7 @@
     
     <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
-<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+<script src="./JsBarcode.all.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js';document.head.appendChild(s)"></script>
 
 <script>
   let _swReg = null;
@@ -1905,6 +1905,15 @@ function determinarEstadoPallet(res, overrides) {
     return 'OK';
 }
 
+/* campos numéricos com texto inválido, em TODOS os itens (vazio é válido; "abc" ou "12,3,4" não são) */
+function _camposInvalidos() {
+    const rot = { bto: 'P. bruto', pal: 'P. pallet', pcx: 'P. caixa', pemb: 'P. embalagem' }, out = [];
+    state.produtos.forEach((p, i) => {
+        (p.pallets || []).forEach((pl, j) => Object.keys(rot).forEach(k => { if (!parseSeguro(pl[k]).valido) out.push(`Item ${i + 1} · Pallet ${j + 1} · ${rot[k]}`); }));
+        if (p.avulsos && !parseSeguro(p.avulsos.peso).valido) out.push(`Item ${i + 1} · Avulsos · peso`);
+    });
+    return out;
+}
 function calcularResultadosGlobais() {
     const produto = state.produtos[state.idAtivo];
     const pal1    = produto.pallets[0];
@@ -2084,7 +2093,9 @@ function importarEstado(raw, opts = {}) {
     state.fornecedor  = raw.fornecedor  || '';
     state.outrosFornecedores = Array.isArray(raw.outrosFornecedores) ? raw.outrosFornecedores.map(x => String(x ?? '')) : [];
     state.dataPesagem = raw.dataPesagem || ''; state.pesoCxPadrao = String(raw.pesoCxPadrao || '');
-    _setCid((_estadoTemDados(raw) && (raw.cid || (opts.boot && localStorage.getItem('pesagem_cid_atual')))) || _gerarCid());   // tela sem dados nunca herda o código de uma conferência existente state.tk = raw.tk || ''; state.baseRev = raw.baseRev || '';
+    const cidRest = _estadoTemDados(raw) ? (raw.cid || (opts.boot && localStorage.getItem('pesagem_cid_atual')) || '') : '';   // tela sem dados nunca herda o código de uma conferência existente
+    _setCid(cidRest || _gerarCid());
+    state.tk = cidRest ? (raw.tk || '') : ''; state.baseRev = cidRest ? (raw.baseRev || '') : '';   // identidade e revisão de origem voltam junto com a conferência
     state.produtos = raw.produtos.map(p => ({
         ...criarProduto(), ...p,
         validade:      p.validade      || p.pallets?.[0]?.val || '',
@@ -2419,11 +2430,12 @@ function calcular(silencioso = false) {
     // ── Peso Desejado ──
     atualizarPesoDesejado(t.liqTotal);
 
-    const effectiveBloqueio = appConfig.alerts && bloqueioGlobal;
+    const invalidos = _camposInvalidos();
+    const effectiveBloqueio = (appConfig.alerts && bloqueioGlobal) || invalidos.length > 0;   // valor inválido (ex.: "abc") bloqueia mesmo com os alertas de tara desligados
     const btnImprimir = document.getElementById('btn-imprimir');
     const resultBox   = document.getElementById('result-box');
     btnImprimir.disabled  = effectiveBloqueio;
-    btnImprimir.innerText = effectiveBloqueio ? '⚠ Pendente Liberação' : 'Conferência';
+    btnImprimir.innerText = invalidos.length ? '⚠ Corrija os campos inválidos' : effectiveBloqueio ? '⚠ Pendente Liberação' : 'Conferência';
     btnImprimir.classList.toggle('blocked', effectiveBloqueio);
     resultBox.classList.toggle('bloqueado', effectiveBloqueio);
 
@@ -3409,7 +3421,14 @@ function _migrarRegistro(e) {
     return Object.assign({}, e, { v: 3, tk: e.tk || _tkLegado(e.id), tkLegado: !e.tk, n: 1, h: rev.h, revs: [rev] });
 }
 const _cabeca = rec => rec.revs.reduce((a, b) => (!a || b.n > a.n || (b.n === a.n && ((b.ua || 0) > (a.ua || 0) || ((b.ua || 0) === (a.ua || 0) && b.h > a.h)))) ? b : a, null);
-function _ramos(rec) { const pais = new Set(rec.revs.map(r => r.prev).filter(Boolean)); return rec.revs.filter(r => !pais.has(r.h)).length; }
+function _ramos(rec) {
+    const hs = new Set(rec.revs.map(r => r.h)), pais = new Set(rec.revs.map(r => r.prev).filter(Boolean));
+    const pontas = rec.revs.filter(r => !pais.has(r.h));
+    if (pontas.length < 2) return pontas.length;
+    // revisões antigas podadas deixam "pontas" falsas: uma ponta que tem, mais adiante, uma revisão cujo pai foi podado é só o lado antigo da emenda, não um ramo
+    const soltas = rec.revs.filter(r => r.prev && !hs.has(r.prev));
+    return pontas.filter(c => !soltas.some(d => d.n > c.n)).length || 1;
+}
 function _espelhar(rec) { const h = _cabeca(rec); Object.assign(rec, { n: h.n, h: h.h, status: h.status, ua: h.ua, ts: h.ua, quando: h.quando, titulo: h.titulo, conferente: h.conferente, disp: h.disp, nProd: h.nProd, liq: h.liq, estado: h.estado }); rec.conflito = _ramos(rec) > 1; return rec; }
 function _seloOk(rec, todas) { return (todas ? rec.revs : [_cabeca(rec)]).every(r => _revHash(rec.id, r.n, r.prev, r.status, r.estado) === r.h); }
 function _selo(rec) {
@@ -5308,13 +5327,14 @@ document.addEventListener('visibilitychange', () => _diario(document.visibilityS
     if (typeof f3 === 'function') window._vivoErro = function (e) { try { _diario('ao-vivo', (e && e.message) || 'erro'); } catch {} return f3.apply(this, arguments); };
 })();
 
+const APP_VERSAO = 'v46';   // tem de bater com CACHE_NAME do sw.js (o painel avisa se não bater)
 const _stIco = { ok: '✅', aviso: '⚠️', erro: '❌' };
 async function _coletarPainel() {
     const S = [], L = (t, l) => S.push({ t, l }), agora = Date.now(), c = _syncCfg(), st = _syncSt(), d = _disp();
     let versao = '—'; try { const ks = (await caches.keys()).filter(k => /^conferencia-pesagem-v\d+/.test(k)).sort((a, b) => parseInt(b.split('-v')[1]) - parseInt(a.split('-v')[1])); versao = (ks[0] || '—').replace('conferencia-pesagem-', ''); } catch {}
     const swOk = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller, inst = !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     L('Aparelho e acesso', [
-        ['Versão do app', versao],
+        ['Versão do app', versao === APP_VERSAO || versao === '—' ? APP_VERSAO : `código ${APP_VERSAO} · cache ${versao} (diferentes: recarregue o app)`, versao === '—' || versao === APP_VERSAO ? undefined : 'aviso'],
         ['Modo', `${_funcao() === 'prevencao' ? 'Prevenção' : 'Conferente'} · ${_nomeConferenteLogado() || d.nome || '—'}`],
         ['ID do aparelho', _device()],
         ['Internet', navigator.onLine ? 'conectado' : 'SEM INTERNET', navigator.onLine ? 'ok' : 'aviso'],
@@ -5433,6 +5453,7 @@ async function _verificacoes(onItem) {
             reg('Canal ao vivo (leitura)', ok ? 'ok' : 'aviso', ok ? `lido agora · ${_vivoMem.size} conferência(s) no canal` : (_vivoSt.semCanal ? 'o canal ainda não foi criado (nasce quando um conferente começa a conferir)' : (_vivoSt.erro || 'não consegui ler (tela oculta, desligado ou em pausa)')));
         } catch (e) { reg('Canal ao vivo (leitura)', 'erro', e.message); }
     }
+    try { const ks = (await caches.keys()).filter(k => /^conferencia-pesagem-v\d+/.test(k)).map(k => k.replace('conferencia-pesagem-', '')); reg('Versão do código × cache do app', !ks.length || ks.includes(APP_VERSAO) ? 'ok' : 'aviso', `código ${APP_VERSAO} · cache ${ks.join(', ') || 'sem cache (aberto no navegador)'}`); } catch {}
     const swOk = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
     reg('Atualização automática do app', swOk ? 'ok' : 'aviso', swOk ? 'ativa' : 'inativa (abra o app instalado ou recarregue)');
     try { const e = await navigator.storage.estimate(), pc = e.usage / e.quota; reg('Espaço de armazenamento', pc > 0.8 ? 'aviso' : 'ok', `${(pc * 100).toFixed(1)}% usado`); } catch { reg('Espaço de armazenamento', 'aviso', 'o aparelho não informa'); }
@@ -5789,6 +5810,7 @@ function _renderizarBarcodesScan() {
 async function abrirTelaConferencia() {
     if (document.getElementById('btn-imprimir').disabled) return;
     lerFormularioParaState();
+    const inv = _camposInvalidos(); if (inv.length) { toast('⚠ Corrija antes de conferir: ' + inv.slice(0, 3).join(' · ') + (inv.length > 3 ? ' …' : ''), 'warning', 5000); return; }
     _aprender();
     let ok; try { ok = await histSalvar('final'); } catch (e) { toast('Não consegui salvar no histórico.', 'warning'); return; }
     if (ok === false) { toast('A conferência NÃO foi salva — tela não aberta.', 'warning', 4000); return; }
