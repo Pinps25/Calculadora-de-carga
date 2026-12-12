@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Painel do servidor · Conferência de Pesagem</title>
+<style>
+:root{--bg:#eef2f6;--card:#fff;--tx:#1c2b3a;--mut:#6b7a8d;--ln:#dde3ea;--ver:#1a6b3c;--verc:#dff3e8;--am:#d98200;--verm:#c0392b;--esc:#1c2b3a}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior-y:none}
+header{position:sticky;top:0;z-index:20;background:var(--esc);color:#fff;padding:10px 14px;padding-top:max(10px,env(safe-area-inset-top));display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header h1{font-size:15px;margin:0;flex:1;min-width:150px}
+header small{display:block;font-weight:400;opacity:.7;font-size:11px}
+.chip{display:inline-block;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:700;background:rgba(255,255,255,.15)}
+.chip.ok{background:#1a6b3c}.chip.aviso{background:#d98200}
+nav{position:sticky;top:var(--hh,56px);z-index:15;background:#fff;border-bottom:1px solid var(--ln);display:flex;gap:6px;overflow-x:auto;padding:8px 10px;-webkit-overflow-scrolling:touch}
+nav button{flex:0 0 auto;border:0;border-radius:999px;padding:8px 14px;font:700 12px inherit;background:#e2e8ee;color:var(--tx);cursor:pointer}
+nav button.on{background:var(--ver);color:#fff}
+main{padding:12px 12px 80px;max-width:900px;margin:0 auto}
+.card{background:var(--card);border-radius:12px;padding:12px 14px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
+.card.dup{border-left:5px solid var(--am)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mut{color:var(--mut);font-size:12px}
+.badge{display:inline-block;border-radius:6px;padding:1px 7px;font-size:10px;font-weight:800;color:#fff;vertical-align:middle;margin-left:4px}
+button.b{border:1px solid #c9d3dd;background:#f6f8fa;border-radius:8px;padding:7px 11px;font:700 12px inherit;color:var(--tx);cursor:pointer}
+button.b.pri{background:var(--ver);border-color:var(--ver);color:#fff}
+button.b.perigo{background:#fff;border-color:var(--verm);color:var(--verm)}
+button.b:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{font:inherit;color:var(--tx);background:#fff;border:2px solid #c9d3dd;border-radius:10px;padding:9px 10px;width:100%}
+textarea{font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:46vh;white-space:pre;overflow:auto}
+label{font-size:11px;font-weight:800;color:var(--mut);letter-spacing:.4px;display:block;margin:10px 0 3px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kv{display:flex;gap:10px;padding:5px 0;border-bottom:1px solid #eef2f6;font-size:12.5px}.kv span:first-child{flex:0 0 42%;color:var(--mut)}.kv span:last-child{flex:1;word-break:break-word}
+#modal{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.5);display:none;align-items:flex-end;justify-content:center}
+#modal.on{display:flex}
+#modal .box{background:#fff;width:100%;max-width:760px;max-height:92vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+@media(min-width:760px){#modal{align-items:center}#modal .box{border-radius:18px}}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:60;background:#14532d;color:#fff;border-radius:12px;padding:12px 14px;font-weight:600;display:none}
+#toast.erro{background:#8e1f13}
+.aviso{background:#fff4dc;color:#6b4300;border-radius:10px;padding:10px 12px;font-size:12.5px;margin:8px 0}
+.perig{background:#fde8e6;color:#7a1a10;border-radius:10px;padding:10px 12px;font-size:12.5px;margin:8px 0}
+pre.j{font:11.5px/1.5 ui-monospace,Menlo,Consolas,monospace;background:#f6f8fa;border-radius:10px;padding:10px;overflow:auto;max-height:55vh;white-space:pre-wrap;word-break:break-word}
+.num{font:800 22px system-ui;color:var(--ver)}
+.tile{flex:1 1 40%;background:#fff;border-radius:12px;padding:12px 14px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
+</style>
+</head>
+<body>
+<header id="hd"></header>
+<nav id="nv"></nav>
+<main id="mn"></main>
+<div id="modal"><div class="box" id="mbox"></div></div>
+<div id="toast"></div>
+
+<script>
+/* ═══════════ Painel do servidor ═══════════
+   Mexe direto nos dados salvos no repositório do GitHub (os mesmos que o aplicativo sincroniza).
+   Regras copiadas do aplicativo: selo SHA-1 das revisões, caminho dos arquivos, e exclusão = apagar o arquivo
+   + registrar em conferencias/_apagadas.json (senão os celulares mandariam a conferência de volta). */
+
+/* ── utilidades (iguais às do aplicativo) ── */
+const _u8 = t => new TextEncoder().encode(t);
+function _sha1(u8) {
+    const rl = (n, s) => (n << s) | (n >>> (32 - s)), l = u8.length, nb = ((l + 8) >> 6) + 1, w = new Uint32Array(nb * 16);
+    for (let i = 0; i < l; i++) w[i >> 2] |= u8[i] << (24 - (i & 3) * 8);
+    w[l >> 2] |= 0x80 << (24 - (l & 3) * 8); w[nb * 16 - 1] = l * 8;
+    let h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0; const x = new Uint32Array(80);
+    for (let b = 0; b < nb; b++) {
+        for (let i = 0; i < 16; i++) x[i] = w[b * 16 + i];
+        for (let i = 16; i < 80; i++) x[i] = rl(x[i - 3] ^ x[i - 8] ^ x[i - 14] ^ x[i - 16], 1);
+        let a = h0, bb = h1, c = h2, d = h3, e = h4;
+        for (let i = 0; i < 80; i++) {
+            let f, k; if (i < 20) { f = (bb & c) | (~bb & d); k = 0x5A827999; } else if (i < 40) { f = bb ^ c ^ d; k = 0x6ED9EBA1; } else if (i < 60) { f = (bb & c) | (bb & d) | (c & d); k = 0x8F1BBCDC; } else { f = bb ^ c ^ d; k = 0xCA62C1D6; }
+            const t = (rl(a, 5) + f + e + k + x[i]) | 0; e = d; d = c; c = rl(bb, 30); bb = a; a = t;
+        }
+        h0 = (h0 + a) | 0; h1 = (h1 + bb) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0; h4 = (h4 + e) | 0;
+    }
+    return [h0, h1, h2, h3, h4].map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+function _stable(v) { const o = x => Array.isArray(x) ? x.map(o) : (x && typeof x === 'object' ? Object.keys(x).sort().reduce((r, k) => (r[k] = o(x[k]), r), {}) : x); return JSON.stringify(o(v), null, 1) + '\n'; }
+function _semFotos(est) { const c = JSON.parse(JSON.stringify(est)); delete c.baseRev; (c.produtos || []).forEach(p => (p.pallets || []).forEach(pl => { pl.foto = ''; delete pl.collapsed; })); return c; }
+function _revHash(id, n, prev, status, est) { return _sha1(_u8(_stable({ id, n, prev: prev || '', status, estado: _semFotos(est) }))); }
+const _b64txt = b64 => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), ch => ch.charCodeAt(0)));
+const _cabeca = rec => rec.revs.reduce((a, b) => (!a || b.n > a.n || (b.n === a.n && ((b.ua || 0) > (a.ua || 0) || ((b.ua || 0) === (a.ua || 0) && b.h > a.h)))) ? b : a, null);
+function _ramos(rec) {
+    const hs = new Set(rec.revs.map(r => r.h)), pais = new Set(rec.revs.map(r => r.prev).filter(Boolean)), pontas = rec.revs.filter(r => !pais.has(r.h));
+    if (pontas.length < 2) return pontas.length;
+    const soltas = rec.revs.filter(r => r.prev && !hs.has(r.prev));
+    return pontas.filter(c => !soltas.some(d => d.n > c.n)).length || 1;
+}
+const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const kg = v => typeof v === 'number' ? v.toLocaleString('pt-BR', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : '—';
+const dBR = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : (s || '—');
+const haTxt = ts => { const s = Math.max(0, Math.round((Date.now() - ts) / 1000)); return s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' dias'; };
+const tituloDe = est => { const v = []; [String(est.fornecedor || ''), ...((est.outrosFornecedores || []).map(x => String(x || '')))].map(n => n.trim()).filter(Boolean).forEach(n => { if (!v.some(x => norm(x) === norm(n))) v.push(n); }); return v.join(' + ') || 'Sem fornecedor'; };
+const _blobSha = txt => { const b = _u8(txt), h = _u8('blob ' + b.length + '\0'), a = new Uint8Array(h.length + b.length); a.set(h); a.set(b, h.length); return _sha1(a); };
+
+/* ── estado ── */
+const S = { cfg: null, repo: null, branch: 'main', main: null, confs: [], tomb: {}, cache: new Map(), aba: 'confs', f: { q: '', st: 'todas', forn: '', lim: 40 }, vivo: null, carregando: '', erro: '', selos: null, arqFiltro: '', lastLoad: 0 };
+const $ = id => document.getElementById(id);
+
+/* ── GitHub ── */
+const API = 'https://api.github.com';
+async function gh(path, o = {}) {
+    const r = await fetch(API + path, { method: o.method || 'GET', cache: 'no-cache', headers: Object.assign({ Authorization: 'Bearer ' + S.cfg.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, o.body ? { 'Content-Type': 'application/json' } : {}), body: o.body ? JSON.stringify(o.body) : undefined });
+    const json = r.status === 204 ? null : await r.json().catch(() => null);
+    if (r.status >= 400 && !(o.ok || []).includes(r.status)) { const e = new Error((json && json.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    return { status: r.status, json };
+}
+const rp = () => `/repos/${S.cfg.owner}/${S.cfg.repo}`;
+async function estadoRamo(branch) {
+    const ref = await gh(`${rp()}/git/ref/heads/${branch}`, { ok: [404] }); if (ref.status === 404) return null;
+    const head = ref.json.object.sha, c = await gh(`${rp()}/git/commits/${head}`), t = await gh(`${rp()}/git/trees/${c.json.tree.sha}?recursive=1`);
+    return { head, treeSha: c.json.tree.sha, msg: c.json.message || '', data: (c.json.committer && c.json.committer.date) || (c.json.author && c.json.author.date) || '', truncada: !!t.json.truncated, tree: new Map((t.json.tree || []).filter(x => x.type === 'blob').map(x => [x.path, { sha: x.sha, size: x.size || 0 }])) };
+}
+async function blob(sha) { if (S.cache.has(sha)) return S.cache.get(sha); const b = await gh(`${rp()}/git/blobs/${sha}`); const t = _b64txt(b.json.content); S.cache.set(sha, t); return t; }
+/* grava várias mudanças em UM commit (atômico). construir(estadoAtual) devolve [{path, text}] — text null = apagar. Tenta de novo se alguém gravar ao mesmo tempo. */
+async function commitar(branch, construir, mensagem) {
+    for (let t = 0; t < 4; t++) {
+        const est = await estadoRamo(branch); if (!est) throw new Error('Ramo não encontrado: ' + branch);
+        const mud = await construir(est); if (!mud.length) return null;
+        const tree = mud.map(m => m.text == null ? { path: m.path, mode: '100644', type: 'blob', sha: null } : { path: m.path, mode: '100644', type: 'blob', content: m.text });
+        const tr = await gh(`${rp()}/git/trees`, { method: 'POST', body: { base_tree: est.treeSha, tree } });
+        const cm = await gh(`${rp()}/git/commits`, { method: 'POST', body: { message: mensagem, tree: tr.json.sha, parents: [est.head] } });
+        const up = await gh(`${rp()}/git/refs/heads/${branch}`, { method: 'PATCH', body: { sha: cm.json.sha, force: false }, ok: [409, 422] });
+        if (up.status === 200) return cm.json.sha;
+        await new Promise(r => setTimeout(r, 500 + t * 500));
+    }
+    throw new Error('O servidor mudou enquanto eu gravava. Tente de novo.');
+}
+
+/* ── acesso ── */
+const lerCfgSalva = () => { try { return JSON.parse(sessionStorage.getItem('pesagem_admin_cfg') || localStorage.getItem('pesagem_admin_cfg') || 'null'); } catch { return null; } };
+const lerCfgApp = () => { try { const c = JSON.parse(localStorage.getItem('pesagem_sync_cfg') || 'null'); return c && c.token ? c : null; } catch { return null; } };
+function entrar(cfg, lembrar) {
+    S.cfg = { owner: cfg.owner, repo: cfg.repo, token: cfg.token };
+    try { sessionStorage.setItem('pesagem_admin_cfg', JSON.stringify(S.cfg)); if (lembrar) localStorage.setItem('pesagem_admin_cfg', JSON.stringify(S.cfg)); } catch {}
+    carregarTudo();
+}
+function sair() { try { sessionStorage.removeItem('pesagem_admin_cfg'); localStorage.removeItem('pesagem_admin_cfg'); } catch {} location.reload(); }
+
+/* ── carregar dados ── */
+function resumir(path, sha, rec0) {
+    let rec = rec0;
+    if (!rec.revs && rec.estado) rec = Object.assign({}, rec, { revs: [{ n: 1, prev: null, status: rec.status || 'final', ua: rec.ua || rec.ts || 0, quando: rec.quando || '', titulo: rec.titulo || '', conferente: rec.conferente || '', disp: rec.disp || null, nProd: rec.nProd || 0, liq: rec.liq, estado: rec.estado, h: rec.h || '' }], legado: true });
+    if (!rec.revs || !rec.revs.length) return null;
+    const cab = _cabeca(rec), est = cab.estado || {}, id = rec.id || path.split('/').pop().replace('.json', '');
+    return { path, sha, rec, id, chave: String(rec.cid || id).slice(-6), titulo: cab.titulo || rec.titulo || tituloDe(est), data: est.dataPesagem || '', quando: cab.quando || '', ua: cab.ua || rec.ua || 0, conferente: (cab.conferente || est.conferente || '').trim(), status: cab.status, n: cab.n, nRevs: rec.revs.length, nProd: cab.nProd, liq: typeof cab.liq === 'number' ? cab.liq : null, disp: cab.disp ? cab.disp.nome : '', itens: (est.produtos || []).map(p => (p.nome || '').trim()).filter(Boolean), ramos: _ramos(rec), legado: !!rec.legado, estado: est };
+}
+async function carregarTudo() {
+    S.erro = ''; S.carregando = 'Conectando ao repositório…'; render();
+    try {
+        const info = await gh(rp());
+        S.repo = { privado: info.json.private, push: !!(info.json.permissions && info.json.permissions.push), tamanho: info.json.size };
+        S.branch = info.json.default_branch || 'main';
+        S.main = await estadoRamo(S.branch);
+        if (!S.main) throw new Error('Não achei o ramo ' + S.branch);
+        S.tomb = {}; const tp = 'conferencias/_apagadas.json';
+        if (S.main.tree.has(tp)) { try { S.tomb = JSON.parse(await blob(S.main.tree.get(tp).sha)); } catch {} }
+        const paths = [...S.main.tree.keys()].filter(p => /^conferencias\/.+\.json$/.test(p) && p !== tp);
+        const out = []; let feitos = 0;
+        for (let i = 0; i < paths.length; i += 6) {
+            const lote = paths.slice(i, i + 6);
+            const res = await Promise.all(lote.map(async p => { try { const sha = S.main.tree.get(p).sha, rec = JSON.parse(await blob(sha)); return resumir(p, sha, rec) || { erroArquivo: true, path: p }; } catch { return { erroArquivo: true, path: p }; } }));
+            res.forEach(r => out.push(r)); feitos += lote.length; S.carregando = `Lendo conferências… ${feitos}/${paths.length}`; render();
+        }
+        S.confs = out.filter(x => !x.erroArquivo).sort((a, b) => (b.data || '').localeCompare(a.data || '') || (b.ua - a.ua));
+        S.confsRuins = out.filter(x => x.erroArquivo).map(x => x.path);
+        S.selos = null; S.vivo = null; S.lastLoad = Date.now(); S.carregando = '';
+    } catch (e) { S.carregando = ''; S.erro = e.status === 401 ? 'Token recusado ou expirado.' : e.status === 404 ? 'Repositório não encontrado (ou o token não enxerga ele).' : (e.message || 'Falha ao conectar.'); S.cfg = S.erro ? null : S.cfg; }
+    render();
+}
+
+/* ── duplicadas ── */
+function gruposDuplicados() {
+    const m = new Map();
+    S.confs.forEach(c => { const k = [norm(c.titulo), c.data, c.nProd, typeof c.liq === 'number' ? c.liq.toFixed(1) : '?'].join('|'); if (!m.has(k)) m.set(k, []); m.get(k).push(c); });
+    return [...m.values()].filter(g => g.length > 1);
+}
+function idsDup() { const s = new Set(); gruposDuplicados().forEach(g => g.forEach(c => s.add(c.id))); return s; }
+
+/* ── ações ── */
+function baixar(nome, texto) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([texto], { type: 'application/json' })); a.download = nome; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800); }
+function aviso(msg, erro) { const t = $('toast'); t.textContent = msg; t.className = erro ? 'erro' : ''; t.style.display = 'block'; clearTimeout(aviso._t); aviso._t = setTimeout(() => t.style.display = 'none', erro ? 7000 : 4500); }
+function fechar() { $('modal').classList.remove('on'); }
+function abrirModal(html) { $('mbox').innerHTML = html; $('modal').classList.add('on'); $('mbox').scrollTop = 0; }
+const podeEscrever = () => S.repo && S.repo.push;
+
+function confApagar(ids, titulo) {
+    if (!podeEscrever()) return aviso('Este token só lê. Para apagar, use um token com permissão de escrita.', true);
+    const itens = ids.map(id => S.confs.find(c => c.id === id)).filter(Boolean);
+    abrirModal(`<h3 style="margin:0 0 6px">🗑 ${esc(titulo || 'Apagar conferência')}</h3>
+<div class="perig">Isso apaga <b>${itens.length}</b> conferência(s) do servidor, com todas as revisões. Os celulares também vão remover a cópia deles (em até 15 s). Tudo fica no histórico do GitHub, então ainda dá para recuperar por lá.</div>
+${itens.map(c => `<div class="card"><b>${esc(c.titulo)}</b><div class="mut">Pesagem ${dBR(c.data)} · salva ${esc(c.quando)} · ${esc(c.conferente || 'sem conferente')} · ${c.nProd} produto(s) · ${kg(c.liq)} kg · rev ${c.n} · chave ${esc(c.chave)}</div></div>`).join('')}
+<label><input type="checkbox" id="chkCopia" checked style="width:auto;margin-right:6px">Baixar uma cópia (.json) antes de apagar</label>
+<div class="row" style="margin-top:12px"><button class="b perigo" id="btnApagarOk">Apagar de vez</button><button class="b" onclick="fechar()">Cancelar</button></div>`);
+    $('btnApagarOk').onclick = async () => {
+        const b = $('btnApagarOk'); b.disabled = true; b.textContent = 'Apagando…';
+        try {
+            if ($('chkCopia').checked) itens.forEach(c => baixar(`conferencia_${c.chave}_${c.data || 'sem-data'}.json`, JSON.stringify(c.rec, null, 1)));
+            const sha = await commitar(S.branch, async est => {
+                let T = {}; const tp = 'conferencias/_apagadas.json';
+                if (est.tree.has(tp)) { try { T = JSON.parse(await blob(est.tree.get(tp).sha)); } catch {} }
+                const agora = Date.now(); itens.forEach(c => { T[c.id] = Math.max(T[c.id] || 0, agora, (c.ua || 0) + 1); });
+                return [...itens.filter(c => est.tree.has(c.path)).map(c => ({ path: c.path, text: null })), { path: tp, text: _stable(T) }];
+            }, `painel: apagou ${itens.length} conferência(s) (${itens.map(c => c.chave).join(', ')})`);
+            fechar(); aviso(`🗑 Apagado${sha ? ' (commit ' + sha.slice(0, 7) + ')' : ''}. Os aplicativos recebem em até 15 segundos.`); await carregarTudo();
+        } catch (e) { b.disabled = false; b.textContent = 'Apagar de vez'; aviso('Não consegui apagar: ' + e.message, true); }
+    };
+}
+function manterEsta(id) {
+    const g = gruposDuplicados().find(g => g.some(c => c.id === id)); if (!g) return;
+    confApagar(g.filter(c => c.id !== id).map(c => c.id), 'Manter só a escolhida e apagar as outras');
+}
+
+function verConf(id) {
+    const c = S.confs.find(x => x.id === id); if (!c) return;
+    const rev = c.rec.revs.slice().sort((a, b) => a.n - b.n);
+    const ok = r => { try { return _revHash(c.rec.id || c.id, r.n, r.prev, r.status, r.estado) === r.h; } catch { return false; } };
+    abrirModal(`<div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(c.titulo)}</h3><button class="b" onclick="fechar()">Fechar</button></div>
+<div class="kv"><span>Data da pesagem</span><span>${dBR(c.data)}</span></div><div class="kv"><span>Última gravação</span><span>${esc(c.quando)}</span></div>
+<div class="kv"><span>Conferente</span><span>${esc(c.conferente || '— (sem conferente)')}</span></div><div class="kv"><span>Situação</span><span>${c.status === 'final' ? '🔒 finalizada (selada)' : '✏ em andamento'}</span></div>
+<div class="kv"><span>Produtos / líquido</span><span>${c.nProd} · ${kg(c.liq)} kg</span></div><div class="kv"><span>Itens</span><span>${esc(c.itens.join(' · ') || '—')}</span></div>
+<div class="kv"><span>Chave / arquivo</span><span>${esc(c.chave)} · ${esc(c.path)}</span></div><div class="kv"><span>Aparelho</span><span>${esc(c.disp || '—')}</span></div>
+<h4 style="margin:14px 0 4px">Revisões (${rev.length})</h4>
+${rev.map(r => `<div class="kv"><span>rev ${r.n}${r.reaberta ? ' (reaberta)' : ''}</span><span>${esc(r.status)} · ${esc(r.quando || '')} · ${esc(r.conferente || 'sem conferente')} · selo ${ok(r) ? '✅' : '❌ inválido'}</span></div>`).join('')}
+<div class="row" style="margin-top:12px"><button class="b" onclick="verArquivo('${esc(c.path)}')">Ver JSON</button><button class="b" onclick="baixar('conferencia_${esc(c.chave)}.json', JSON.stringify(S.confs.find(x=>x.id==='${esc(c.id)}').rec, null, 1))">⬇ Baixar</button><button class="b pri" onclick="editarConf('${esc(c.id)}')">✏ Editar</button><button class="b perigo" onclick="confApagar(['${esc(c.id)}'])">🗑 Apagar</button></div>`);
+}
+
+/* Editar conferência = acrescentar uma NOVA REVISÃO (com selo válido); as anteriores ficam intactas, como no aplicativo. */
+function editarConf(id) {
+    if (!podeEscrever()) return aviso('Este token só lê. Para editar, use um token com permissão de escrita.', true);
+    const c = S.confs.find(x => x.id === id); if (!c) return;
+    const est = JSON.parse(JSON.stringify(c.estado)); (est.produtos || []).forEach(p => (p.pallets || []).forEach(pl => { if (pl.foto) pl.foto = ''; }));
+    abrirModal(`<div class="row" style="justify-content:space-between"><h3 style="margin:0">✏ Editar · ${esc(c.titulo)}</h3><button class="b" onclick="fechar()">Fechar</button></div>
+<div class="aviso">A edição vira uma <b>nova revisão</b> com selo válido. A revisão atual continua guardada, e o histórico mostra que a alteração veio do painel do servidor.</div>
+<div class="grid2"><div><label>CONFERENTE</label><input id="edConf" value="${esc(est.conferente || '')}"></div><div><label>DATA DA PESAGEM (AAAA-MM-DD)</label><input id="edData" value="${esc(est.dataPesagem || '')}"></div></div>
+<label>FORNECEDOR PRINCIPAL</label><input id="edForn" value="${esc(est.fornecedor || '')}">
+<label>SITUAÇÃO DA NOVA REVISÃO</label><select id="edSt"><option value="${esc(c.status)}">Manter (${c.status === 'final' ? 'finalizada' : 'em andamento'})</option>${c.status === 'final' ? '<option value="andamento">Reabrir (em andamento)</option>' : '<option value="final">Finalizar (selar)</option>'}</select>
+<label>CONTEÚDO COMPLETO (JSON) — avançado: mexa só se souber o que está fazendo</label><textarea id="edJson" spellcheck="false">${esc(JSON.stringify(est, null, 1))}</textarea>
+<div class="row" style="margin-top:12px"><button class="b pri" id="btnEdOk">Salvar como nova revisão</button><button class="b" onclick="fechar()">Cancelar</button></div>`);
+    ['edConf', 'edData', 'edForn'].forEach(i => $(i).addEventListener('input', () => { try { const j = JSON.parse($('edJson').value); j.conferente = $('edConf').value; j.dataPesagem = $('edData').value; j.fornecedor = $('edForn').value; $('edJson').value = JSON.stringify(j, null, 1); } catch {} }));
+    $('btnEdOk').onclick = async () => {
+        const b = $('btnEdOk'); let novo; try { novo = JSON.parse($('edJson').value); if (!Array.isArray(novo.produtos)) throw new Error('faltou a lista de produtos'); } catch (e) { return aviso('O JSON não está válido: ' + e.message, true); }
+        b.disabled = true; b.textContent = 'Salvando…';
+        try {
+            const status = $('edSt').value;
+            const sha = await commitar(S.branch, async estAt => {
+                const meta = estAt.tree.get(c.path); if (!meta) throw new Error('O arquivo da conferência não existe mais.');
+                const rec = JSON.parse(await blob(meta.sha)); delete rec.estado; const cab = _cabeca(rec);
+                const e2 = JSON.parse(JSON.stringify(novo)); try { e2.produtos.forEach((p, pi) => p.pallets.forEach((pl, li) => { if (!pl.foto) { const f = cab.estado && cab.estado.produtos && cab.estado.produtos[pi] && cab.estado.produtos[pi].pallets && cab.estado.produtos[pi].pallets[li] && cab.estado.produtos[pi].pallets[li].foto; if (f) pl.foto = f; } })); } catch {}
+                const n = cab.n + 1, prev = cab.h, agora = Date.now();
+                const rev = { n, prev, status, ua: agora, quando: new Date().toLocaleString('pt-BR'), titulo: tituloDe(e2), conferente: String(e2.conferente || '').trim(), disp: { id: 'painel-servidor', nome: 'Painel do servidor', funcao: 'administrador' }, nProd: e2.produtos.filter(p => p.nome || (p.pallets || []).some(pl => pl.bto)).length, liq: typeof cab.liq === 'number' ? cab.liq : null, estado: e2, editadaNoPainel: true };
+                if (cab.status === 'final' && status !== 'final') rev.reaberta = true;
+                rev.h = _revHash(rec.id, n, prev, status, e2);
+                cab.estado = _semFotos(cab.estado); rec.revs.push(rev);
+                while (rec.revs.length > 40) { const i = rec.revs.findIndex(r => r.status !== 'final' && r.n > 1 && r.h !== rev.h); if (i < 0) break; rec.revs.splice(i, 1); rec.podada = true; }
+                Object.assign(rec, { n: rev.n, h: rev.h, status: rev.status, ua: rev.ua, ts: rev.ua, quando: rev.quando, titulo: rev.titulo, conferente: rev.conferente, disp: rev.disp, nProd: rev.nProd, liq: rev.liq, conflito: _ramos(rec) > 1 });
+                return [{ path: c.path, text: _stable(rec) }];
+            }, `painel: editou conferência ${c.chave} (nova revisão)`);
+            fechar(); aviso('✅ Nova revisão gravada' + (sha ? ' (commit ' + sha.slice(0, 7) + ')' : '') + '. Os aplicativos recebem em até 15 segundos.'); await carregarTudo();
+        } catch (e) { b.disabled = false; b.textContent = 'Salvar como nova revisão'; aviso('Não consegui salvar: ' + e.message, true); }
+    };
+}
+
+/* ── arquivos (qualquer dado do servidor) ── */
+const temFoto = o => { let r = false; (function f(x) { if (r) return; if (typeof x === 'string') { if (x.startsWith('data:image')) r = true; } else if (x && typeof x === 'object') Object.values(x).forEach(f); })(o); return r; };
+async function verArquivo(path, ramo) {
+    const est = ramo === 'vivo' ? S.vivo : S.main, meta = est && est.tree.get(path); if (!meta) return aviso('Arquivo não encontrado.', true);
+    abrirModal('<p>Abrindo…</p>');
+    try {
+        const txt = await blob(meta.sha); let obj = null, pretty = txt; try { obj = JSON.parse(txt); pretty = JSON.stringify(obj, (k, v) => typeof v === 'string' && v.startsWith('data:image') && v.length > 200 ? `«foto omitida · ${Math.round(v.length / 1024)} KB»` : v, 1); } catch {}
+        const fotos = obj && temFoto(obj), ehConf = /^conferencias\/.+\.json$/.test(path) && !path.endsWith('_apagadas.json');
+        abrirModal(`<div class="row" style="justify-content:space-between"><b style="word-break:break-all">${esc(path)}</b><button class="b" onclick="fechar()">Fechar</button></div><div class="mut">${(meta.size / 1024).toFixed(1)} KB · sha ${esc(meta.sha.slice(0, 10))}${ramo === 'vivo' ? ' · ramo ao-vivo' : ''}</div>
+<pre class="j">${esc(pretty.length > 150000 ? pretty.slice(0, 150000) + '\n… (cortado na tela; o arquivo é maior)' : pretty)}</pre>
+<div class="row"><button class="b" id="vaBaixar">⬇ Baixar</button>${ramo === 'vivo' ? '' : `<button class="b pri" id="vaEditar">✏ Editar arquivo (avançado)</button>`}<button class="b perigo" id="vaApagar">🗑 Apagar arquivo</button></div>${fotos ? '<div class="aviso">Este arquivo tem fotos. A edição direta fica desligada para não danificá-las; para conferências, use “Editar” na lista.</div>' : ''}`);
+        $('vaBaixar').onclick = () => baixar(path.split('/').pop(), txt);
+        if ($('vaEditar')) $('vaEditar').onclick = () => fotos ? aviso('Arquivo com fotos: edição direta desligada.', true) : editarArquivo(path, txt, ehConf);
+        $('vaApagar').onclick = () => apagarArquivo(path, ramo, ehConf);
+    } catch (e) { abrirModal(`<p>Não consegui abrir: ${esc(e.message)}</p><button class="b" onclick="fechar()">Fechar</button>`); }
+}
+function editarArquivo(path, txt, ehConf) {
+    if (!podeEscrever()) return aviso('Este token só lê.', true);
+    let pretty = txt; try { pretty = JSON.stringify(JSON.parse(txt), null, 1); } catch {}
+    abrirModal(`<div class="row" style="justify-content:space-between"><b style="word-break:break-all">✏ ${esc(path)}</b><button class="b" onclick="fechar()">Cancelar</button></div>
+${ehConf ? '<div class="perig">Atenção: editar o arquivo de uma conferência <b>direto</b> invalida o selo da revisão alterada (o app mostra ⚠ selo inválido). Para corrigir dados de uma conferência, prefira o botão <b>Editar</b> da lista, que cria uma nova revisão com selo válido.</div>' : '<div class="aviso">Edite com cuidado: o aplicativo lê este arquivo exatamente como está. O JSON precisa continuar válido.</div>'}
+<textarea id="eaTxt" spellcheck="false">${esc(pretty)}</textarea>
+${ehConf ? '<label><input type="checkbox" id="eaConf" style="width:auto;margin-right:6px">Entendi que o selo será invalidado</label>' : ''}
+<div class="row" style="margin-top:12px"><button class="b pri" id="eaOk">Salvar no servidor</button></div>`);
+    $('eaOk').onclick = async () => {
+        let novo; try { JSON.parse($('eaTxt').value); novo = $('eaTxt').value.endsWith('\n') ? $('eaTxt').value : $('eaTxt').value + '\n'; } catch (e) { return aviso('JSON inválido: ' + e.message, true); }
+        if (ehConf && !$('eaConf').checked) return aviso('Marque a confirmação para editar o arquivo de uma conferência.', true);
+        const b = $('eaOk'); b.disabled = true; b.textContent = 'Salvando…';
+        try { const sha = await commitar(S.branch, async () => [{ path, text: novo }], `painel: editou ${path}`); fechar(); aviso('✅ Arquivo salvo' + (sha ? ' (commit ' + sha.slice(0, 7) + ')' : '') + '.'); await carregarTudo(); } catch (e) { b.disabled = false; b.textContent = 'Salvar no servidor'; aviso('Não consegui salvar: ' + e.message, true); }
+    };
+}
+function apagarArquivo(path, ramo, ehConf) {
+    if (!podeEscrever()) return aviso('Este token só lê.', true);
+    if (ehConf) { const c = S.confs.find(x => x.path === path); if (c) return confApagar([c.id]); }
+    abrirModal(`<h3 style="margin:0 0 6px">🗑 Apagar arquivo</h3><div class="perig"><b style="word-break:break-all">${esc(path)}</b><br>Será apagado do servidor${ramo === 'vivo' ? ' (canal ao vivo)' : ''}. Se for um arquivo de aprendizado ou cadastro, o aplicativo pode recriá-lo na próxima sincronização a partir do que cada celular guarda. Tudo fica no histórico do GitHub.</div>
+<div class="row"><button class="b perigo" id="apOk">Apagar</button><button class="b" onclick="fechar()">Cancelar</button></div>`);
+    $('apOk').onclick = async () => {
+        const b = $('apOk'); b.disabled = true; b.textContent = 'Apagando…';
+        try { const br = ramo === 'vivo' ? S.vivoBranch : S.branch; const sha = await commitar(br, async est => est.tree.has(path) ? [{ path, text: null }] : [], `painel: apagou ${path}`); fechar(); aviso('🗑 Arquivo apagado' + (sha ? ' (commit ' + sha.slice(0, 7) + ')' : '') + '.'); if (ramo === 'vivo') { S.vivo = null; } await carregarTudo(); } catch (e) { b.disabled = false; b.textContent = 'Apagar'; aviso('Não consegui apagar: ' + e.message, true); }
+    };
+}
+
+/* ── ao vivo ── */
+async function carregarVivo() {
+    S.vivoCarregando = true; render();
+    try {
+        S.vivoBranch = 'ao-vivo'; S.vivo = await estadoRamo(S.vivoBranch); S.vivoItens = [];
+        if (S.vivo) for (const [p, m] of S.vivo.tree) { if (!p.endsWith('.json')) continue; let j = null; try { j = JSON.parse(await blob(m.sha)); } catch {} S.vivoItens.push({ path: p, tam: m.size, ua: j && j.ua, titulo: j && j.estado ? tituloDe(j.estado) : p, disp: j && j.disp ? j.disp.nome : '', cid: j && j.cid }); }
+        S.vivoItens.sort((a, b) => (b.ua || 0) - (a.ua || 0));
+    } catch (e) { aviso('Não consegui ler o ao vivo: ' + e.message, true); S.vivo = null; S.vivoItens = []; }
+    S.vivoCarregando = false; render();
+}
+
+/* ── selos (verificação pesada, sob demanda) ── */
+async function verificarSelos() {
+    S.selos = { feito: 0, total: S.confs.length, ruins: [] }; render();
+    for (let i = 0; i < S.confs.length; i++) {
+        const c = S.confs[i]; let ok = true;
+        try { ok = c.rec.revs.every(r => _revHash(c.rec.id || c.id, r.n, r.prev, r.status, r.estado) === r.h); } catch { ok = false; }
+        if (!ok) S.selos.ruins.push(c.id); S.selos.feito = i + 1; if (i % 4 === 3) { render(); await new Promise(r => setTimeout(r)); }
+    }
+    S.selos.fim = true; render();
+}
+
+/* ── telas ── */
+function render() {
+    const hd = $('hd'), nv = $('nv'), mn = $('mn');
+    if (!S.cfg) {
+        const app = lerCfgApp(), salvo = lerCfgSalva();
+        hd.innerHTML = '<h1>🗄 Painel do servidor<small>Conferência de Pesagem</small></h1>'; nv.innerHTML = '';
+        mn.innerHTML = `<div class="card"><b>Entrar</b><div class="mut">Use o mesmo repositório e token que o aplicativo usa para sincronizar. O token fica só neste aparelho.</div>
+${S.erro ? `<div class="perig">${esc(S.erro)}</div>` : ''}${S.carregando ? `<div class="aviso">${esc(S.carregando)}</div>` : ''}
+${app ? `<button class="b pri" style="margin-top:10px;width:100%" onclick="entrar(lerCfgApp(),false)">Usar o acesso do aplicativo (${esc(app.owner)}/${esc(app.repo)})</button><div class="mut" style="text-align:center;margin:8px 0">ou digite abaixo</div>` : ''}
+<label>REPOSITÓRIO (usuario/repositorio)</label><input id="lgRepo" autocapitalize="off" autocomplete="off" placeholder="usuario/repositorio" value="${esc(salvo ? salvo.owner + '/' + salvo.repo : '')}">
+<label>TOKEN DO GITHUB</label><input id="lgTok" type="password" autocomplete="off" placeholder="token com permissão de leitura e escrita">
+<label><input type="checkbox" id="lgLem" style="width:auto;margin-right:6px">Lembrar neste aparelho</label>
+<button class="b pri" style="margin-top:10px;width:100%" onclick="lgEntrar()">Entrar</button></div>`;
+        return;
+    }
+    const dups = S.confs.length ? gruposDuplicados().length : 0;
+    hd.innerHTML = `<h1>🗄 Painel do servidor<small>${esc(S.cfg.owner)}/${esc(S.cfg.repo)} · ramo ${esc(S.branch)}</small></h1>${S.repo ? `<span class="chip ${S.repo.push ? 'ok' : 'aviso'}">${S.repo.push ? '✏ pode alterar' : '👁 só leitura'}</span>` : ''}<button class="b" onclick="carregarTudo()">🔄</button><button class="b" onclick="sair()">Sair</button>`;
+    document.documentElement.style.setProperty('--hh', hd.offsetHeight + 'px');
+    const abas = [['confs', `Conferências ${S.confs.length}`], ['dups', `Duplicadas ${dups}`], ['arq', 'Arquivos'], ['apag', `Apagadas ${Object.keys(S.tomb).length}`], ['vivo', 'Ao vivo'], ['saude', 'Saúde']];
+    nv.innerHTML = abas.map(a => `<button class="${S.aba === a[0] ? 'on' : ''}" onclick="irAba('${a[0]}')">${a[1]}</button>`).join('');
+    if (S.carregando) { mn.innerHTML = `<div class="card"><b>⏳ ${esc(S.carregando)}</b></div>`; return; }
+    if (S.erro) { mn.innerHTML = `<div class="perig">${esc(S.erro)}</div>`; return; }
+    mn.innerHTML = ({ confs: telaConfs, dups: telaDups, arq: telaArq, apag: telaApag, vivo: telaVivo, saude: telaSaude })[S.aba]();
+}
+function irAba(a) { S.aba = a; S.f.lim = 40; render(); window.scrollTo(0, 0); if (a === 'vivo' && !S.vivo && !S.vivoCarregando) carregarVivo(); }
+function lgEntrar() {
+    const raw = $('lgRepo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, ''), [owner, repo] = raw.split('/'), token = $('lgTok').value.trim() || (lerCfgSalva() || {}).token;
+    if (!owner || !repo || !token) return aviso('Preencha repositório e token.', true);
+    entrar({ owner, repo, token }, $('lgLem').checked);
+}
+function cardConf(c, i, dupSet) {
+    const sel = c.status === 'final' ? '<span class="badge" style="background:#1a6b3c">🔒 selada</span>' : '<span class="badge" style="background:#d98200">✏ em andamento</span>';
+    return `<div class="card ${dupSet && dupSet.has(c.id) ? 'dup' : ''}"><b>${esc(c.titulo)}</b>${sel}${dupSet && dupSet.has(c.id) ? '<span class="badge" style="background:#d98200">possível duplicada</span>' : ''}${c.ramos > 1 ? '<span class="badge" style="background:#6b7a8d">versões divergentes</span>' : ''}
+<div class="mut" style="margin-top:3px">Pesagem <b>${dBR(c.data)}</b> · salva ${esc(c.quando)}<br>${esc(c.conferente || '— sem conferente')} · ${c.nProd} produto(s) · ${kg(c.liq)} kg · rev ${c.n}/${c.nRevs} · chave <code>${esc(c.chave)}</code></div>
+<div class="mut">${esc(c.itens.slice(0, 3).join(' · '))}${c.itens.length > 3 ? ' · +' + (c.itens.length - 3) : ''}</div>
+<div class="row" style="margin-top:8px"><button class="b" onclick="verConf('${esc(c.id)}')">Ver</button><button class="b" onclick="editarConf('${esc(c.id)}')">✏ Editar</button><button class="b perigo" onclick="confApagar(['${esc(c.id)}'])">🗑 Apagar</button></div></div>`;
+}
+function telaConfs() {
+    const f = S.f, dupSet = idsDup(), forns = [...new Set(S.confs.map(c => c.titulo))].sort((a, b) => norm(a).localeCompare(norm(b)));
+    const toks = norm(f.q).split(' ').filter(Boolean);
+    const L = S.confs.filter(c => (f.st === 'todas' || (f.st === 'final' ? c.status === 'final' : c.status !== 'final')) && (!f.forn || c.titulo === f.forn) && toks.every(t => norm([c.titulo, c.chave, c.id, c.conferente, c.data, dBR(c.data), c.quando, c.status, c.itens.join(' '), c.disp].join(' ')).includes(t)));
+    return `<div class="card"><input id="fq" placeholder="Pesquisar fornecedor, produto, chave, conferente, data…" value="${esc(f.q)}" oninput="S.f.q=this.value;S.f.lim=40;clearTimeout(window._ft);window._ft=setTimeout(()=>{render();const e=document.getElementById('fq');e.focus();e.setSelectionRange(e.value.length,e.value.length)},250)">
+<div class="grid2"><div><label>SITUAÇÃO</label><select onchange="S.f.st=this.value;render()"><option value="todas">Todas</option><option value="final" ${f.st === 'final' ? 'selected' : ''}>Finalizadas</option><option value="and" ${f.st === 'and' ? 'selected' : ''}>Em andamento</option></select></div><div><label>FORNECEDOR</label><select onchange="S.f.forn=this.value;render()"><option value="">Todos</option>${forns.map(x => `<option ${x === f.forn ? 'selected' : ''} value="${esc(x)}">${esc(x)}</option>`).join('')}</select></div></div>
+<div class="mut" style="margin-top:8px">${L.length} de ${S.confs.length} conferência(s) · ordem: data da pesagem (mais nova primeiro)</div></div>` + (L.slice(0, f.lim).map(c => cardConf(c, 0, dupSet)).join('') || '<div class="card mut">Nada encontrado.</div>') + (L.length > f.lim ? `<button class="b" style="width:100%" onclick="S.f.lim+=40;render()">mostrar mais (${L.length - f.lim})</button>` : '');
+}
+function telaDups() {
+    const G = gruposDuplicados(); if (!G.length) return '<div class="card">✅ Nenhuma conferência duplicada encontrada (mesmo fornecedor, mesma data, mesmo nº de produtos e mesmo peso líquido).</div>';
+    return `<div class="aviso">Cada grupo abaixo tem conferências com o <b>mesmo fornecedor, data, nº de produtos e peso líquido</b>. Confira antes de apagar: pode haver duas cargas realmente parecidas. A sugestão ⭐ é só uma dica (a que tem conferente e mais revisões).</div>` + G.map((g, gi) => {
+        const melhor = g.slice().sort((a, b) => (b.conferente ? 1 : 0) - (a.conferente ? 1 : 0) || b.nRevs - a.nRevs || b.ua - a.ua)[0];
+        return `<div class="card dup"><b>Grupo ${gi + 1} · ${esc(g[0].titulo)} · ${dBR(g[0].data)} · ${kg(g[0].liq)} kg</b>${g.map(c => `<div style="border-top:1px solid #eef2f6;margin-top:8px;padding-top:8px"><div>${c.id === melhor.id ? '⭐ ' : ''}chave <code>${esc(c.chave)}</code> · ${esc(c.conferente || '— sem conferente')} · rev ${c.n}/${c.nRevs} · ${c.status === 'final' ? '🔒 selada' : '✏ em andamento'}</div><div class="mut">salva ${esc(c.quando)} · ${esc(c.disp || 'aparelho ?')}</div><div class="row" style="margin-top:6px"><button class="b" onclick="verConf('${esc(c.id)}')">Ver</button><button class="b pri" onclick="manterEsta('${esc(c.id)}')">Manter esta, apagar as outras</button><button class="b perigo" onclick="confApagar(['${esc(c.id)}'])">Apagar só esta</button></div></div>`).join('')}</div>`;
+    }).join('');
+}
+function telaArq() {
+    const q = norm(S.arqFiltro), L = [...S.main.tree.entries()].filter(([p]) => !q || norm(p).includes(q)).sort((a, b) => a[0].localeCompare(b[0]));
+    return `<div class="card"><input placeholder="Filtrar arquivos (ex.: aprendizado, cadastro, 2026/10)" value="${esc(S.arqFiltro)}" oninput="S.arqFiltro=this.value;clearTimeout(window._ft);window._ft=setTimeout(()=>{render();const e=this.ownerDocument.querySelector('main input');e.focus();e.setSelectionRange(e.value.length,e.value.length)},250)"><div class="mut" style="margin-top:6px">${L.length} arquivo(s) no servidor. Toque em um para ver, baixar, editar ou apagar.</div></div>` +
+        L.slice(0, S.f.lim + 60).map(([p, m]) => `<div class="card" style="cursor:pointer;padding:9px 12px" onclick="verArquivo('${esc(p)}')"><div style="word-break:break-all;font-size:12.5px"><b>${esc(p)}</b></div><div class="mut">${(m.size / 1024).toFixed(1)} KB</div></div>`).join('') + (L.length > S.f.lim + 60 ? `<button class="b" style="width:100%" onclick="S.f.lim+=60;render()">mostrar mais</button>` : '');
+}
+function telaApag() {
+    const T = Object.entries(S.tomb).sort((a, b) => b[1] - a[1]);
+    return `<div class="aviso">Aqui ficam as conferências apagadas. A marca “apagada” impede que os celulares reenviem a conferência ao servidor. Hoje: <b>${T.length}</b>.</div>` + (T.map(([id, ts]) => { const ainda = [...S.main.tree.keys()].some(p => p.endsWith('/' + id + '.json')); return `<div class="card" style="padding:9px 12px"><code>${esc(id)}</code><div class="mut">apagada há ${haTxt(ts)} · ${new Date(ts).toLocaleString('pt-BR')}${ainda ? ' · <b style="color:#c0392b">arquivo ainda existe no servidor</b>' : ''}</div></div>`; }).join('') || '<div class="card mut">Nenhuma.</div>');
+}
+function telaVivo() {
+    if (S.vivoCarregando || (!S.vivo && !S.vivoItens)) return '<div class="card">⏳ Lendo o canal ao vivo…</div>';
+    if (!S.vivo) return '<div class="card">O canal ao vivo ainda não existe (ele é criado quando um conferente começa a conferir).</div>';
+    return `<div class="aviso">Conferências em andamento que os aparelhos publicaram no canal “ao vivo”. Se alguma ficou parada ou “fantasma”, apague aqui.</div>` + (S.vivoItens.map((v, i) => `<div class="card"><b>${esc(v.titulo)}</b><div class="mut">${v.ua ? 'última atualização há ' + haTxt(v.ua) : 'sem data'} · ${esc(v.disp || 'aparelho ?')} · <code>${esc(String(v.cid || v.path).slice(-6))}</code></div><div class="row" style="margin-top:8px"><button class="b" onclick="verArquivo('${esc(v.path)}','vivo')">Ver</button><button class="b perigo" onclick="apagarArquivo('${esc(v.path)}','vivo',false)">🗑 Remover do ao vivo</button></div></div>`).join('') || '<div class="card mut">Nenhuma conferência no canal ao vivo.</div>');
+}
+function telaSaude() {
+    const fin = S.confs.filter(c => c.status === 'final').length, grupos = {}; S.main.tree.forEach((m, p) => { const k = p.split('/')[0]; grupos[k] = (grupos[k] || 0) + 1; });
+    const sel = S.selos;
+    return `<div class="row" style="gap:10px;margin-bottom:10px"><div class="tile"><div class="num">${S.confs.length}</div>conferências</div><div class="tile"><div class="num">${fin}</div>finalizadas</div><div class="tile"><div class="num">${S.confs.length - fin}</div>em andamento</div><div class="tile"><div class="num">${gruposDuplicados().length}</div>grupos de duplicadas</div></div>
+<div class="card"><b>Servidor</b><div class="kv"><span>Repositório</span><span>${esc(S.cfg.owner)}/${esc(S.cfg.repo)} · ${S.repo.privado ? '🔒 privado' : '⚠ PÚBLICO'}</span></div><div class="kv"><span>Permissão</span><span>${S.repo.push ? 'leitura e escrita' : 'somente leitura'}</span></div><div class="kv"><span>Último commit</span><span>${esc((S.main.msg || '').split('\n')[0])} · ${S.main.data ? haTxt(new Date(S.main.data).getTime()) + ' atrás' : ''}</span></div>
+<div class="kv"><span>Arquivos</span><span>${S.main.tree.size} (${Object.entries(grupos).map(([k, v]) => k + ': ' + v).join(' · ')})</span></div><div class="kv"><span>Apagadas registradas</span><span>${Object.keys(S.tomb).length}</span></div><div class="kv"><span>Arquivos ilegíveis</span><span>${(S.confsRuins || []).length ? esc(S.confsRuins.join(', ')) : 'nenhum'}</span></div>${S.main.truncada ? '<div class="aviso">A lista do servidor veio cortada (repositório muito grande).</div>' : ''}</div>
+<div class="card"><b>Selos de integridade</b><div class="mut">Recalcula o selo de todas as revisões de todas as conferências e confere com o que está gravado.</div>
+${!sel ? '<button class="b pri" style="margin-top:8px" onclick="verificarSelos()">Verificar agora</button>' : `<div class="kv"><span>Progresso</span><span>${sel.feito}/${sel.total}</span></div>${sel.fim ? (sel.ruins.length ? `<div class="perig">${sel.ruins.length} conferência(s) com selo inválido: ${sel.ruins.map(id => { const c = S.confs.find(x => x.id === id); return `<a href="#" onclick="verConf('${esc(id)}');return false">${esc(c ? c.titulo + ' ' + c.chave : id)}</a>`; }).join(', ')}</div>` : '<div class="aviso" style="background:#dff3e8;color:#14532d">✅ Todos os selos estão íntegros.</div>') : ''}`}</div>`;
+}
+document.getElementById('modal').addEventListener('click', e => { if (e.target.id === 'modal') fechar(); });
+window.addEventListener('resize', () => { const h = $('hd'); if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px'); });
+(function iniciar() { const salvo = lerCfgSalva(); if (salvo && salvo.token) { S.cfg = salvo; carregarTudo(); } else { const app = lerCfgApp(); render(); } })();
+</script>
+</body>
+</html>
